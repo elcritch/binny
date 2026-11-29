@@ -1784,7 +1784,9 @@ proc loadBifModules(
 
 proc findSemanticDeclaration(modules: var seq[bif.BifModule], symbol: string): Cursor =
   for module in modules.mitems:
-    let declaration = bif.findDeclaration(module, symbol)
+    # A forward declaration also gets a position-only "sig" entry in the BIF
+    # index. The "sd" entry carries the implementation and resolved signature.
+    let declaration = bif.findDeclaration(module, symbol, "sd")
     if not declaration.cursorIsNil:
       return declaration
 

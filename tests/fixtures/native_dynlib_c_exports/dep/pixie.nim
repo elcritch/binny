@@ -5,7 +5,9 @@ var initialized: bool
 proc markInitialized*() = initialized = true
 proc producerInitialized*(): bool = initialized
 
-proc readImage*(value: string): Image {.inline.} =
+proc readImage*(value: string): Image {.inline.}
+
+proc readImage*(value: string): Image =
   newImage(value.len, 2)
 
 proc readImage*(value: int): Image {.inline.} = newImage(value, 3)
