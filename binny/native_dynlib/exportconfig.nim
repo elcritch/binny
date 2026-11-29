@@ -32,6 +32,11 @@ type
     name*: string
     source*: string ## Optional source-relative ownership selector, with ``*`` globs.
 
+  NativeDefaultImport* = object
+    ## Allows a public constant or routine used in a default to be referenced
+    ## from a client-safe module. Selects its original source and Nim name.
+    name*, source*, module*: string
+
   NativeBindingModule* = object
     ## Output import path and producer-relative modules whose public interfaces it mirrors.
     path*: string
@@ -47,6 +52,7 @@ type
     requireMatches*: bool
     ## Types that generated bindings should import instead of redeclaring.
     typeImports*: seq[NativeTypeImport]
+    defaultImports*: seq[NativeDefaultImport]
     ## Types whose implementation fields stay inside the producer.
     opaqueTypes*: seq[NativeOpaqueType]
     ## Reject selected procedures whose resolved exception effects are non-empty
@@ -80,6 +86,12 @@ func opaqueType*(name: string, source = ""): NativeOpaqueType =
   ## Selects one public record or record reference for opaque native export.
   ## Ambiguous names require a source selector; imported types cannot be opaque.
   NativeOpaqueType(name: name, source: source.replace('\\', '/'))
+
+func importDefault*(name, source, module: string): NativeDefaultImport =
+  ## Allows a default expression to reference this symbol from a client module.
+  NativeDefaultImport(
+    name: name, source: source.replace('\\', '/'), module: module.replace('\\', '/')
+  )
 
 proc validateSelector(selector: NativeProcSelector, description: string) =
   if selector.name.len == 0:
@@ -132,6 +144,12 @@ proc validateNativeExportConfig*(config: NativeExportConfig) =
     selector.validateSelector("native export inclusion")
   for index, typeImport in config.typeImports:
     typeImport.validateTypeImport("native type import[" & $index & "]")
+  for index, defaultImport in config.defaultImports:
+    let description = "native default import[" & $index & "]"
+    importType(defaultImport.name, defaultImport.module, source = defaultImport.source).
+      validateTypeImport(description)
+    if defaultImport.source.len == 0 or '*' in defaultImport.name:
+      fail(description & " requires a source and an exact symbol name")
   for opaque in config.opaqueTypes:
     if opaque.name.len == 0 or '`' in opaque.name or '*' in opaque.name or
         '.' in opaque.name or '/' in opaque.name or opaque.source.isAbsolute:
@@ -145,6 +163,7 @@ proc initNativeExportConfig*(
     opaqueTypes: openArray[NativeOpaqueType] = [],
     forbidExceptions = defaultForbidExceptions,
     bindingModules: openArray[NativeBindingModule] = [],
+    defaultImports: openArray[NativeDefaultImport] = [],
 ): NativeExportConfig =
   ## Creates a validated native export configuration.
   result.bindingModules = @bindingModules
@@ -152,6 +171,7 @@ proc initNativeExportConfig*(
   result.includeProcs = @includeProcs
   result.requireMatches = requireMatches
   result.typeImports = @typeImports
+  result.defaultImports = @defaultImports
   result.opaqueTypes = @opaqueTypes
   result.forbidExceptions = forbidExceptions
   result.validateNativeExportConfig()
@@ -256,7 +276,8 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
 
   root.requireObject("native export config")
   root.rejectUnknownFields(
-    ["includeProcs", "excludeProcs", "requireMatches", "typeImports", "opaqueTypes", "bindingModules"],
+    ["includeProcs", "excludeProcs", "requireMatches", "typeImports", "opaqueTypes", "bindingModules",
+      "defaultImports"],
     "native export config",
   )
 
@@ -290,6 +311,22 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
     for item in items.items:
       typeImports.add parseTypeImport(item, typeImports.len)
 
+  var defaultImports: seq[NativeDefaultImport]
+  if root.hasKey("defaultImports"):
+    let items = root["defaultImports"]
+    if items.kind != JArray:
+      fail("native export config defaultImports must be an array")
+    for item in items.items:
+      let description = "defaultImports[" & $defaultImports.len & "]"
+      item.requireObject(description)
+      item.rejectUnknownFields(["name", "source", "module"], description)
+      for key in ["name", "source", "module"]:
+        if not item.hasKey(key) or item[key].kind != JString:
+          fail(description & "." & key & " must be a string")
+      defaultImports.add importDefault(
+        item["name"].getStr, item["source"].getStr, item["module"].getStr
+      )
+
   var opaqueTypes: seq[NativeOpaqueType]
   if root.hasKey("opaqueTypes"):
     if root["opaqueTypes"].kind != JArray:
@@ -320,5 +357,5 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
 
   result = initNativeExportConfig(
     selectors, requireMatches, includeSelectors, typeImports, opaqueTypes,
-    bindingModules = bindingModules
+    bindingModules = bindingModules, defaultImports = defaultImports
   )

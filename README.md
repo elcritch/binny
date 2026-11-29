@@ -165,10 +165,28 @@ module. The producer must also have any names used in the `shared` block in
 scope. Calls from a generated template use the same dynamic library as ordinary
 bound routines.
 
-Bindings carry over supported defaults from procedure signatures, including
-string and signed-integer literals, booleans, and enum members. Defaults that
-call producer routines still require an explicit API when consumers need to
-automatically supply the argument.
+### Carry over default arguments
+
+Generated procedures and iterators preserve portable defaults such as numbers,
+strings, `nil`, empty arrays, and enum members and sets. Defaults can call a
+selected non-raising native procedure. Binny binds that call to the exact
+producer overload, including across generated modules.
+
+Use `defaultImports` when a default refers to a public constant or function in
+a module your consumer can compile. `source` selects the original declaration
+using the same source paths as `includeProcs`. `module` is the import path
+available to the consumer. The binding imports only modules needed by its
+generated defaults.
+
+```json
+{
+  "defaultImports": [
+    {"name": "initDuration", "source": "$pkg/times.nim", "module": "std/times"}
+  ]
+}
+```
+
+Consumers pass arguments explicitly when Binny cannot reconstruct the default.
 
 ### Propagate exceptions
 

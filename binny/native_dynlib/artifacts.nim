@@ -12,6 +12,11 @@ type
     value: string
     position: int
 
+  DefaultRenderContext = object
+    imports: seq[string]
+    routines: seq[string]
+    eligibleRoutines: Table[string, NativeProc]
+
 func isNimKeyword(value: string): bool =
   let normalized = value.replace("_", "").toLowerAscii
   case normalized
@@ -719,7 +724,8 @@ func hasLengthArgument(nimType: string): bool =
   nimType.startsWith("openArray[") or nimType.startsWith("varargs[")
 
 proc params(
-    procInfo: NativeProc, names: Table[string, string], includeDefaults = false
+    procInfo: NativeProc, names: Table[string, string], includeDefaults = false,
+    defaults: openArray[string] = [],
 ): string =
   var parts: seq[string] = @[]
   let hasHiddenLengths = procInfo.params.anyIt(it.hiddenLengthCount > 0)
@@ -739,6 +745,7 @@ proc params(
           procInfo.cSymbol,
       )
   for index, param in procInfo.params:
+    var typeName, modifier: string
     if param.hiddenLengthCount > 0:
       if param.hiddenLengthCount != 1:
         raise newException(
@@ -760,18 +767,21 @@ proc params(
           NativeArtifactError,
           "native ABI hidden length is not attached to an open array: " & param.name,
         )
-      parts.add nimIdentifier(param.name) & ": " & logicalType
+      typeName = logicalType
     else:
-      let modifier = if param.byVar: "var " elif param.bySink: "sink " else: ""
-      let typeName = nimType(param.typeSymbol, names)
-      var declaration = nimIdentifier(param.name) & ": " & modifier & typeName
-      if includeDefaults and param.defaultValue.len > 0:
+      modifier = if param.byVar: "var " elif param.bySink: "sink " else: ""
+      typeName = nimType(param.typeSymbol, names)
+    var declaration = nimIdentifier(param.name) & ": " & modifier & typeName
+    if includeDefaults:
+      if param.defaultValue.len > 0:
         declaration.add " = "
         if param.defaultIsEnum:
           declaration.add typeName & "." & nimIdentifier(param.defaultValue)
         else:
           declaration.add param.defaultValue
-      parts.add declaration
+      elif index < defaults.len and defaults[index].len > 0:
+        declaration.add " = " & defaults[index]
+    parts.add declaration
   result = parts.join("; ")
 
 proc arguments(procInfo: NativeProc): string =
@@ -787,6 +797,44 @@ proc returnDeclaration(proc_info: NativeProc, names: Table[string, string]): str
   if return_type.len > 0:
     result = ": " & (if proc_info.returnByVar: "var "
                      elif proc_info.returnByLent: "lent " else: "") & return_type
+
+proc defaultAlias(items: var seq[string], key, prefix: string): string =
+  var index = items.find(key)
+  if index < 0:
+    index = items.len
+    items.add key
+  result = prefix & $index
+
+proc renderDefault(
+    expr: NativeDefault, names: Table[string, string], context: var DefaultRenderContext
+): string =
+  if expr.isNil:
+    return
+  var children: seq[string]
+  for child in expr.children:
+    let rendered = renderDefault(child, names, context)
+    if rendered.len == 0:
+      return
+    children.add rendered
+  case expr.kind
+  of ndLiteral:
+    result = expr.value
+  of ndCast, ndEnum:
+    let name = knownTypeExpression(expr.typeSymbol, names)
+    if name.len > 0:
+      result =
+        if expr.kind == ndEnum: name & "." & nimIdentifier(expr.value)
+        else: name & "(" & children[0] & ")"
+  of ndSet:
+    result = "{" & children.join(", ") & "}"
+  of ndImport:
+    result = context.imports.defaultAlias(expr.importModule, "binnyDefaultImport") &
+      "." & nimIdentifier(expr.value)
+  of ndRoutine:
+    if expr.value in context.eligibleRoutines:
+      result = context.routines.defaultAlias(expr.value, "binnyDefaultProc")
+  of ndCall:
+    result = children[0] & "(" & children[1..^1].join(", ") & ")"
 
 proc bindingImports*(api: NativeApi): seq[string] =
   var
@@ -922,7 +970,33 @@ proc binnySameTypeIdentity(x, y: ptr BinnyTypeInfo): bool =
 
   result.add "\n{.pop.}\n"
 
-proc generateRoutineDeclarations*(api: NativeApi, names: Table[string, string]): string =
+proc generateRoutineDeclarations*(
+    api: NativeApi, names: Table[string, string], defaultRoutines: openArray[NativeProc] = []
+): string =
+  var context: DefaultRenderContext
+  template register(routines: untyped) =
+    for routine in routines:
+      if not routine.mayRaise and not routine.iteratorRoutine and
+          routine.returnTypeSymbol.len > 0:
+        context.eligibleRoutines[routine.nifSymbol] = routine
+  if defaultRoutines.len > 0:
+    register(defaultRoutines)
+  else:
+    register(api.procs)
+
+  var defaults = newSeq[seq[string]](api.procs.len)
+  for index, routine in api.procs:
+    for param in routine.params:
+      let imports = context.imports.len
+      let dependencies = context.routines.len
+      let rendered = renderDefault(param.defaultExpr, names, context)
+      if rendered.len == 0:
+        context.imports.setLen(imports)
+        context.routines.setLen(dependencies)
+      defaults[index].add rendered
+  for index, path in context.imports:
+    result.add "\nfrom " & path & " as binnyDefaultImport" & $index & " import nil\n"
+
   for index, procInfo in api.procs:
     if procInfo.iteratorRoutine:
       var formals = params(procInfo, names)
@@ -932,6 +1006,10 @@ proc generateRoutineDeclarations*(api: NativeApi, names: Table[string, string]):
       result.add "type BinnyIterator" & $index & " = iterator(" & formals &
         ")" & returnDeclaration(procInfo, names) & " {.closure.}\n\n"
   result.add "\n{.push dynlib: nativeLibrary.}\n"
+  for index, symbol in context.routines:
+    let routine = context.eligibleRoutines[symbol]
+    result.add "\nproc binnyDefaultProc" & $index & "(" & params(routine, names) & ")" &
+      returnDeclaration(routine, names) & " {.importc: " & routine.cSymbol.escape & ".}\n"
   let hasRaisingProcs = api.procs.anyIt(it.mayRaise)
   if hasRaisingProcs:
     if api.exceptionBridgeSymbol.len == 0:
@@ -953,7 +1031,7 @@ proc generateRoutineDeclarations*(api: NativeApi, names: Table[string, string]):
       result.add " {.importc: " & procInfo.cSymbol.escape & ".}\n"
     else:
       result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" &
-        params(procInfo, names, includeDefaults = true) & ")" & returnDecl
+        params(procInfo, names, includeDefaults = true, defaults = defaults[index]) & ")" & returnDecl
       result.add " {.importc: " & procInfo.cSymbol.escape
       if procInfo.discardable:
         result.add ", discardable"
@@ -967,7 +1045,7 @@ proc generateRoutineDeclarations*(api: NativeApi, names: Table[string, string]):
     if procInfo.mayRaise and not procInfo.iteratorRoutine:
       let returnDecl = returnDeclaration(procInfo, names)
       result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" &
-        params(procInfo, names, includeDefaults = true) & ")" & returnDecl
+        params(procInfo, names, includeDefaults = true, defaults = defaults[index]) & ")" & returnDecl
       if procInfo.discardable:
         result.add " {.discardable.}"
       result.add " =\n"
@@ -990,7 +1068,7 @@ proc generateRoutineDeclarations*(api: NativeApi, names: Table[string, string]):
       let value = iteratorLocalName(procInfo, "binnyValue")
       var arguments = procInfo.params.mapIt(nimIdentifier(it.name)).join(", ")
       result.add "\niterator " & nimIdentifier(procInfo.name) & "*(" &
-        params(procInfo, names, includeDefaults = true) & ")" & return_decl
+        params(procInfo, names, includeDefaults = true, defaults = defaults[index]) & ")" & return_decl
       if procInfo.closureEnv:
         result.add " {.closure.}"
       result.add " =\n  let " & state & " = binnyIteratorFactory" & $index & "()\n"

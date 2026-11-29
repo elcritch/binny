@@ -96,6 +96,17 @@ type
     opaqueHookPrefix*: string
     opaqueSize*, opaqueAlignment*: int64
 
+  NativeDefaultKind* = enum
+    ndLiteral, ndCast, ndEnum, ndSet, ndImport, ndRoutine, ndCall
+
+  NativeDefault* = ref object
+    ## A resolved expression that can be reconstructed in a generated client.
+    kind*: NativeDefaultKind
+    value*: string
+    typeSymbol*: string
+    importModule*: string
+    children*: seq[NativeDefault]
+
   NativeParam* = object
     name*: string
     typeSymbol*: string
@@ -105,6 +116,7 @@ type
     hiddenLengthCount*: int
     defaultValue*: string ## A client-safe literal or enum member.
     defaultIsEnum*: bool
+    defaultExpr*: NativeDefault
 
   NativeProc* = object
     genericOrigin*: string

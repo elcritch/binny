@@ -50,15 +50,22 @@ when defined(macosx) or defined(linux) or defined(freebsd) or defined(windows):
     arguments.add testFlags
     when defined(linux) or defined(freebsd):
       arguments.add "--passC:-fPIC"
-    var config = initNativeExportConfig(includeProcs = [
-      includeProc("*", "producer.nim"),
-      includeProc("otherMarker", "unrelated.nim"),
-      includeProc("newImage", "../dep/common.nim"),
-      includeProc("copy", "../dep/common.nim"),
-      includeProc("*", "../dep/pixie.nim"),
-      includeProc("*", "../other/common.nim"),
-      includeProc("runeLenAt", "*lib/pure/unicode.nim"),
-    ])
+    var config = initNativeExportConfig(
+      includeProcs = [
+        includeProc("*", "producer.nim"),
+        includeProc("otherMarker", "unrelated.nim"),
+        includeProc("newImage", "../dep/common.nim"),
+        includeProc("copy", "../dep/common.nim"),
+        includeProc("*", "../dep/pixie.nim"),
+        includeProc("*", "../other/common.nim"),
+        includeProc("runeLenAt", "*lib/pure/unicode.nim"),
+      ],
+      typeImports = [importType("DefaultPoint", "defaults", source = "../dep/defaults.nim")],
+      defaultImports = [
+        importDefault("InitialPoint", "../dep/defaults.nim", "defaults"),
+        importDefault("offset", "../dep/defaults.nim", "defaults"),
+      ],
+    )
     config.bindingModules = @[
       NativeBindingModule(path: "headers/images", sources: @["../dep/pixie.nim"]),
       NativeBindingModule(path: "headers/model", sources: @["../dep/common.nim"]),
@@ -164,6 +171,14 @@ when declared(producerValue):
   applyOffset(narrow, 10)
   applyOffset(wide, 10)
   doAssert narrow == 13 and wide == 17
+  nativeDefaults()
+  doAssert nativeDefaults() == 46
+  doAssert nativeDefaults(items = [1, 2], callback = proc(): int = 3, size = 4) == 55
+  doAssert other.stampCalls() == 3
+  doAssert nativeDefaults(stamp = 1) == 34
+  doAssert other.stampCalls() == 3
+  static: doAssert not compiles(requiresExplicitValue())
+  doAssert requiresExplicitValue(3) == 3
 let loaded = readImage("direct")
 doAssert loaded.width == 6 and loaded.height == 2
 doAssert readImage(5).height == 3
@@ -187,6 +202,7 @@ when declared(consumeOwned):
 """)
       discard run(@[
         compiler, "c", "-r", "--mm:arc", "-d:useMalloc", "--path:" & temporary,
+        "--path:" & project / "dep",
         "--nimcache:" & temporary / "consumer-cache", "--out:" & temporary / "consumer",
       ] & testFlags & @[consumer])
       let manifest = readFile(temporary / "consumer-cache" / "consumer.json").replace('\\', '/')

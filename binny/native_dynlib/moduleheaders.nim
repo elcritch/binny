@@ -150,7 +150,7 @@ proc generateModuleHeaders*(
     for dependency in imports:
       content.add "from " & dependency & " import nil\n"
     content.add generateRootRefConversions(api, routineTypes, groupMembers.rootRefs, "binnyRuntime.nativeLibrary")
-    content.add generateRoutineDeclarations(groupApi, routineTypes)
+    content.add generateRoutineDeclarations(groupApi, routineTypes, api.procs)
     result.add (group & ".nim", content)
     all.add "import " & importPath(group, output) & "\nexport " & name & "\n"
     for owner in owners:

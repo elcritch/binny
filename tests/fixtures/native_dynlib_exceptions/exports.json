@@ -9,11 +9,15 @@
     }
   ],
   "typeImports": [
+    {"name": "Duration", "module": "std/times"},
     {
       "name": "ExternalValue",
       "module": "portable/types",
       "source": "$pkg/portable/types.nim"
     }
+  ],
+  "defaultImports": [
+    {"name": "initDuration", "source": "$pkg/times.nim", "module": "std/times"}
   ],
   "requireMatches": true
 }
