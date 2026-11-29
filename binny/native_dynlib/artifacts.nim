@@ -514,10 +514,7 @@ proc generateTypes(api: NativeApi, names: Table[string, string]): string =
       result.add "  " & names[typ.nifSymbol] & "* = distinct system.RootRef\n"
       continue
     if typ.opaqueRef:
-      result.add "  " & names[typ.nifSymbol] & "* = ref BinnyOpaquePayload" &
-        typ.opaqueHookPrefix & "Storage\n"
-      result.add "  BinnyOpaquePayload" & typ.opaqueHookPrefix & "Storage = object\n"
-      result.add generateRecord(typ.record, names, "    ") & "\n"
+      result.add "  " & names[typ.nifSymbol] & "* = distinct pointer\n"
       continue
     result.add "  " & names[typ.nifSymbol] & "*"
     var pragmas: seq[string] = @[]
@@ -597,7 +594,7 @@ proc generateTypes(api: NativeApi, names: Table[string, string]): string =
     result.add generateRecord(typ.record, names, "    ")
     result.add "\n"
 
-proc generateRootRefConversions*(
+proc generateOpaqueRefHelpers*(
     api: NativeApi, names: Table[string, string], types: openArray[NativeType],
     library = "nativeLibrary"
 ): string =
@@ -606,7 +603,7 @@ proc generateRootRefConversions*(
     if typ.sharedRootRef:
       sharedRoots.incl typ.nifSymbol
   for typ in types:
-    if not typ.opaqueRootRef:
+    if not typ.opaqueRef:
       continue
     let name = names[typ.nifSymbol]
     let prefix = typ.opaqueHookPrefix
@@ -617,7 +614,8 @@ proc generateRootRefConversions*(
       names.getOrDefault(it.params[0].typeSymbol) == name
     )
     if not exportsIsNil:
-      result.add "proc isNil*(value: " & name & "): bool {.inline.} = system.RootRef(value).isNil\n"
+      let base = if typ.opaqueRootRef: "system.RootRef" else: "pointer"
+      result.add "proc isNil*(value: " & name & "): bool {.inline.} = " & base & "(value).isNil\n"
     let exportsEquality = api.procs.anyIt(
       it.name == "==" and it.params.len == 2 and
       names.getOrDefault(it.params[0].typeSymbol) == name and
@@ -707,14 +705,9 @@ static:
     if typ.kind == ntObject:
       result.add generateFieldChecks(typeName, typ.record, "  ", typ.imported)
     if typ.opaque and not typ.opaqueRootRef:
-      let storage =
-        if typ.opaqueRef:
-          "BinnyOpaquePayload" & typ.opaqueHookPrefix & "Storage"
-        else:
-          typeName
-      result.add "  doAssert sizeof(" & storage & ") == " & $typ.opaqueSize & "\n"
-      result.add "  doAssert alignof(" & storage & ") == " & $typ.opaqueAlignment & "\n"
-      result.add generateFieldChecks(storage, typ.record, "  ")
+      result.add "  doAssert sizeof(" & typeName & ") == " & $typ.opaqueSize & "\n"
+      result.add "  doAssert alignof(" & typeName & ") == " & $typ.opaqueAlignment & "\n"
+      result.add generateFieldChecks(typeName, typ.record, "  ")
   if api.types.anyIt(it.opaque or it.sharedRootRef):
     result.add "  when defined(gcOrc) or not (defined(gcArc) or defined(gcAtomicArc)):\n"
     result.add "    {.error: \"Opaque native types require ARC/atomicARC; ORC tracing is not supported.\".}\n"
@@ -851,7 +844,7 @@ proc bindingImports*(api: NativeApi): seq[string] =
 
 proc generateBindingRuntime*(
     api: NativeApi, libraryOverride = "", libraryNameStrdefine = false,
-    includeRootRefConversions = true,
+    includeOpaqueRefHelpers = true,
 ): string =
   let
     names = typeNames(api)
@@ -881,8 +874,6 @@ proc generateBindingRuntime*(
     result.add " {.strdefine.}"
   result.add " = " & libraryName.escape & "\n\n"
   result.add generateTypes(api, names)
-  if includeRootRefConversions:
-    result.add generateRootRefConversions(api, names, api.types)
   result.add generateStaticChecks(api, names)
   result.add "proc nativeNimMain() {.cdecl, importc: " & api.initSymbol.escape &
     ", dynlib: nativeLibrary.}\n\n"
@@ -929,11 +920,7 @@ proc binnySameTypeIdentity(x, y: ptr BinnyTypeInfo): bool =
       continue
     if not typ.opaque:
       continue
-    let storage =
-      if typ.opaqueRef and not typ.opaqueRootRef:
-        "BinnyOpaquePayload" & typ.opaqueHookPrefix & "Storage"
-      else:
-        names[typ.nifSymbol]
+    let storage = names[typ.nifSymbol]
     let prefix = typ.opaqueHookPrefix
     if typ.opaqueRootRef:
       result.add "proc " & prefix & "RefAbi(): int {.importc.}\n"
@@ -944,15 +931,27 @@ proc binnySameTypeIdentity(x, y: ptr BinnyTypeInfo): bool =
       result.add "doAssert " & prefix & "Size() == sizeof(" & storage & ")\n"
       result.add "doAssert " & prefix & "Alignment() == alignof(" & storage & ")\n"
       continue
-    result.add "\nproc " & prefix & "Destroy(value: pointer) {.importc.}\n"
-    result.add "proc " & prefix & "Copy(dest, source: pointer) {.importc.}\n"
+    let hookSuffix = if typ.opaqueRef: "Handle" else: ""
+    if typ.opaqueRef:
+      result.add "proc " & prefix & "HandleAbi(): int {.importc.}\n"
+      result.add "doAssert " & prefix & "HandleAbi() == " & rootRefAbiExpression &
+        ", \"opaque references require matching producer and consumer Nim and ARC configurations\"\n"
+    result.add "\nproc " & prefix & "Destroy" & hookSuffix & "(value: pointer) {.importc.}\n"
+    result.add "proc " & prefix & "Copy" & hookSuffix & "(dest, source: pointer) {.importc.}\n"
     result.add "proc " & prefix & "Size(): int {.importc.}\n"
     result.add "proc " & prefix & "Alignment(): int {.importc.}\n"
     result.add "{.pop.}\n"
     result.add "proc `=destroy`(value: var " & storage & ") =\n"
-    result.add "  " & prefix & "Destroy(addr value)\n"
+    result.add "  " & prefix & "Destroy" & hookSuffix & "(addr value)\n"
     result.add "proc `=copy`(dest: var " & storage & "; source: " & storage & ") =\n"
-    result.add "  " & prefix & "Copy(addr dest, unsafeAddr source)\n"
+    result.add "  " & prefix & "Copy" & hookSuffix & "(addr dest, unsafeAddr source)\n"
+    if typ.opaqueRef:
+      # Nim treats the default sink for a distinct pointer as a plain store.
+      result.add "proc `=dup`(source: " & storage & "): " & storage & " =\n"
+      result.add "  " & prefix & "CopyHandle(addr result, unsafeAddr source)\n"
+      result.add "proc `=sink`(dest: var " & storage & "; source: " & storage & ") =\n"
+      result.add "  " & prefix & "DestroyHandle(addr dest)\n"
+      result.add "  cast[ptr pointer](addr dest)[] = pointer(source)\n"
     result.add "\n{.push dynlib: nativeLibrary.}\n"
     result.add "doAssert sizeof(" & storage & ") == " & prefix & "Size()\n"
     result.add "doAssert alignof(" & storage & ") == " & prefix & "Alignment()\n"
@@ -969,6 +968,8 @@ proc binnySameTypeIdentity(x, y: ptr BinnyTypeInfo): bool =
         " {.error.}\n"
 
   result.add "\n{.pop.}\n"
+  if includeOpaqueRefHelpers:
+    result.add generateOpaqueRefHelpers(api, names, api.types)
 
 proc generateRoutineDeclarations*(
     api: NativeApi, names: Table[string, string], defaultRoutines: openArray[NativeProc] = []

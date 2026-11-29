@@ -53,7 +53,7 @@ type
 
   NativeOpaqueExport* = object
     sourcePath*, typeName*, nifSymbol*, hookPrefix*: string
-    rootRef*: bool
+    rootRef*, finalRef*: bool
     subclassable*: bool
 
   CDefinition = object
@@ -1222,6 +1222,7 @@ proc compiledOpaqueExports*(
     let definitions = cBackendSymbols(nimcacheDir)
     for opaque in result.mitems:
       opaque.rootRef = opaque.hookPrefix & "RefAbi" in definitions
+      opaque.finalRef = opaque.hookPrefix & "HandleAbi" in definitions
       if opaque.subclassable and opaque.rootRef and opaque.hookPrefix & "VTableOffset" notin definitions:
         fail("rebuild the producer with subclassable enabled for " & opaque.typeName)
 
@@ -1541,10 +1542,8 @@ proc binnyIteratorFactory(
       content.add "\nwhen not (" & qualified & " is system.RootRef):\n"
       content.add "  {.error: " & ("subclassable native type must be a RootRef: " &
         opaque.typeName).nimStringLiteral & ".}\n"
-    # Only RootObj descendants have a producer RTTI destructor and alignment.
-    # Other opaque ref/value records keep the existing payload-copy ABI.
+    content.add "\ntype " & storage & " = " & qualified & "\n"
     content.add "\nwhen " & qualified & " is system.RootRef:\n"
-    content.add "  type " & storage & " = " & qualified & "\n"
     content.add "  proc " & opaque.hookPrefix &
       "RefAbi(): int {.used, exportc.} = " & rootRefAbiExpression & "\n"
     if opaque.subclassable:
@@ -1561,10 +1560,17 @@ proc binnyIteratorFactory(
     elif hasSharedRefs:
       content.add "  proc " & opaque.hookPrefix &
         "IsInstance(value: system.RootRef): bool {.used, exportc.} = value of " & qualified & "\n"
+    content.add "elif " & qualified & " is ref:\n"
+    content.add "  proc " & opaque.hookPrefix &
+      "HandleAbi(): int {.used, exportc.} = " & rootRefAbiExpression & "\n"
+    content.add "  proc " & opaque.hookPrefix &
+      "DestroyHandle(value: pointer) {.used, exportc.} =\n"
+    content.add "    cast[ptr " & storage & "](value)[] = nil\n"
+    content.add "  proc " & opaque.hookPrefix &
+      "CopyHandle(dest, source: pointer) {.used, exportc.} =\n"
+    content.add "    cast[ptr " & storage & "](dest)[] = cast[ptr " & storage &
+      "](source)[]\n"
     content.add "else:\n"
-    content.add "  when " & qualified & " is ref:\n"
-    content.add "    type " & storage & " = typeof(default(" & qualified & ")[])\n"
-    content.add "  else:\n    type " & storage & " = " & qualified & "\n"
     content.add "  proc " & opaque.hookPrefix &
       "Destroy(value: pointer) {.used, exportc.} =\n"
     content.add "    reset(cast[ptr " & storage & "](value)[])\n"
@@ -1898,6 +1904,8 @@ proc nativeExportSymbols*(
                      @["RefAbi", "Size", "Alignment", "IsInstance"]
                    elif opaque.hookPrefix & "RefAbi" in definitions:
                      @["RefAbi", "Size", "Alignment"]
+                   elif opaque.hookPrefix & "HandleAbi" in definitions:
+                     @["HandleAbi", "DestroyHandle", "CopyHandle", "Size", "Alignment"]
                    else:
                      @["Destroy", "Copy", "Size", "Alignment"]
     for suffix in suffixes:

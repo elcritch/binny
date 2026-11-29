@@ -250,11 +250,12 @@ producer. Private storage preserves scalar and managed-field calling conventions
 and producer size and alignment checks run when the consumer module initializes.
 
 Opaque exports currently require the normal C backend, matching ARC/atomicARC
-producer and consumer builds, and `-d:useMalloc`. For values and refs to final
-records, use plain objects with ordinary fields and compiler-generated ownership
-hooks. Variant layouts, packing, unions and closure fields require a different
-representation for these records. Inherited refs retain the producer's full
-object and use its runtime type information for destruction.
+producer and consumer builds, and `-d:useMalloc`. Opaque values require plain
+objects with ordinary fields and compiler-generated ownership hooks. Opaque refs
+to final records are handles managed by the producer. The record can contain
+variant fields and custom ownership hooks, and the client can retain and release
+the handle without accessing the record. Inherited refs use producer runtime
+type information for destruction.
 Selectors must resolve to exactly one public type, cannot overlap `typeImports`,
 and may use source globs to disambiguate dependencies. Generate bindings for
 each producer platform/backend: private storage is not a cross-platform binary ABI.

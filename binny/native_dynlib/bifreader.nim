@@ -2578,6 +2578,11 @@ proc buildNativeApi(
           ancestor = if base.kind in ["ref", "alias"]: base.elementTypeSymbol
                      else: base.baseTypeSymbol
         typ.opaqueAncestors = visiting
+      elif typ.opaqueRef:
+        if not opaque.finalRef:
+          fail("rebuild the producer for the opaque reference " & typ.name)
+        if layout.inheritable or layout.baseTypeSymbol.len > 0:
+          fail("opaque reference storage requires a final record: " & typ.name)
       else:
         layout = resolveOpaqueLayout(layout.typeSymbol, visiting)
       collectReferencedLayoutDependencies(
@@ -2589,7 +2594,7 @@ proc buildNativeApi(
       )
       for hook in description.hooks:
         if hook.typeSymbol in chain or hook.typeSymbol == typ.typeId or
-            (not typ.opaqueRootRef and hook.typeSymbol == layout.typeSymbol):
+            (not typ.opaqueRef and hook.typeSymbol == layout.typeSymbol):
           fail(
             "opaque exports cannot override custom/forbidden ownership hooks: " &
               typ.name
@@ -2597,7 +2602,7 @@ proc buildNativeApi(
       typ.opaque = true
       typ.kind = if typ.opaqueRef: ntRefObject else: ntObject
       typ.opaqueHookPrefix = opaque.hookPrefix
-      if typ.opaqueRootRef:
+      if typ.opaqueRef:
         typ.opaqueSize = pointerSize
         typ.opaqueAlignment = pointerAlignment
         typ.record = @[]
@@ -2747,7 +2752,7 @@ proc buildNativeApi(
     let isMaterializedSemanticType =
       typ.kind != ntAlias and moduleIdentity in applicationModules and
       (typ.opaque or typ.typeId notin hiddenOpaqueDependencies)
-    if typ.opaqueRootRef or typ.sharedRootRef or isSignatureType or isMaterializedSemanticType:
+    if typ.opaqueRef or typ.sharedRootRef or isSignatureType or isMaterializedSemanticType:
       if moduleIdentity.len > 0 and moduleIdentity in skipSystemModuleTypeSymbols:
         continue
       collectReferencedType(

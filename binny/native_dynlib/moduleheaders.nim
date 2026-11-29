@@ -9,7 +9,7 @@ type BindingFile* = tuple[path, content: string]
 
 type RoutineGroup = object
   routines: seq[NativeProc]
-  rootRefs: seq[NativeType]
+  opaqueRefs: seq[NativeType]
 
 proc moduleInterfaces(
     nimcacheDir, sourceRoot: string, modules: seq[NativeBindingModule]
@@ -80,7 +80,7 @@ proc generateModuleHeaders*(
     imports = bindingImports(api)
 
   result.add (runtime & ".nim", generateBindingRuntime(api,
-    libraryNameStrdefine = libraryNameStrdefine, includeRootRefConversions = false))
+    libraryNameStrdefine = libraryNameStrdefine, includeOpaqueRefHelpers = false))
   var
     all = generatedHeader & "import " & importPath(runtime, output) & " as binnyRuntime\nexport binnyRuntime\n"
     headers: seq[BindingFile]
@@ -133,11 +133,11 @@ proc generateModuleHeaders*(
       if routine.nifSymbol in iface or routine.genericOrigin in iface: owners.add i
     groups.mgetOrPut(owners, RoutineGroup()).routines.add routine
   for typ in api.types:
-    if not typ.opaqueRootRef: continue
+    if not typ.opaqueRef: continue
     var owners: seq[int]
     for i, iface in interfaces:
       if typ.nifSymbol in iface: owners.add i
-    groups.mgetOrPut(owners, RoutineGroup()).rootRefs.add typ
+    groups.mgetOrPut(owners, RoutineGroup()).opaqueRefs.add typ
 
   var index = 0
   for owners, groupMembers in groups.pairs:
@@ -149,7 +149,7 @@ proc generateModuleHeaders*(
     var content = generatedHeader & "import ./runtime as binnyRuntime\n"
     for dependency in imports:
       content.add "from " & dependency & " import nil\n"
-    content.add generateRootRefConversions(api, routineTypes, groupMembers.rootRefs, "binnyRuntime.nativeLibrary")
+    content.add generateOpaqueRefHelpers(api, routineTypes, groupMembers.opaqueRefs, "binnyRuntime.nativeLibrary")
     content.add generateRoutineDeclarations(groupApi, routineTypes, api.procs)
     result.add (group & ".nim", content)
     all.add "import " & importPath(group, output) & "\nexport " & name & "\n"
