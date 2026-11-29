@@ -203,17 +203,65 @@ proc typeExpression(evidence: GenericEvidence, symbol: string,
       if index > 1: result.add ", "
       result.add evidence.typeExpression(typ.sons[index], sources, visiting)
     result.add "]"
-  of tySequence, tySet, tyUncheckedArray, tyPtr, tyRef:
+  of tySequence, tySet, tyUncheckedArray, tyPtr, tyRef, tyVar, tyLent, tySink,
+      tyOpenArray, tyVarargs:
     let container = case typ.kind
       of tySequence: "seq["
       of tySet: "set["
       of tyUncheckedArray: "UncheckedArray["
       of tyPtr: "ptr "
+      of tyVar: "var "
+      of tyLent: "lent "
+      of tySink: "sink "
+      of tyOpenArray: "openArray["
+      of tyVarargs: "varargs["
       else: "ref "
     result = container & evidence.typeExpression(typ.sons[^1], sources, visiting)
     if container.endsWith("["): result.add "]"
   else:
     fail("generic argument needs a public type declaration: " & symbol)
+
+proc signatureTypes(evidence: GenericEvidence, declaration: Cursor): seq[string] =
+  let descriptor = declaration.findChildTag("td")
+  if descriptor.cursorIsNil:
+    let symbol = declaration.declarationType
+    if symbol in evidence.types and evidence.types[symbol].kind == tyProc:
+      return evidence.types[symbol].sons
+    return
+  let formals = descriptor.findChildTag("formalparams")
+  if formals.cursorIsNil: return
+  var child = formals.childCursor()
+  child.skip # flags
+  result.add child.typeSymbol
+  let owner = declaration.findChildKind(SymbolDef).symName
+  var params: seq[tuple[position: int, symbol: string]]
+  proc collectParams(node: Cursor) =
+    if node.kind != TagLit: return
+    if node.tagIs("sd") and not node.findChildTag("param").cursorIsNil:
+      var parts: seq[Cursor]
+      var part = node.childCursor()
+      while part.hasMore:
+        parts.add part
+        part.skip
+      if parts.len > 10 and parts[10].kind == Symbol and parts[10].symName == owner:
+        params.add (int(parts[7].intVal), node.declarationType)
+    else:
+      var part = node.childCursor()
+      while part.hasMore:
+        collectParams(part)
+        part.skip
+  collectParams(formals)
+  params.sort(proc(a, b: tuple[position: int, symbol: string]): int = cmp(a.position, b.position))
+  for param in params: result.add param.symbol
+
+proc overloadParameterTypes*(evidence: GenericEvidence, declaration: Cursor,
+    sources: var seq[string]): seq[string] =
+  let types = evidence.signatureTypes(declaration)
+  if types.len == 0:
+    fail("missing resolved parameter types for " & declaration.findChildKind(SymbolDef).symName)
+  for index in 1..<types.len:
+    var visiting = initHashSet[string]()
+    result.add evidence.typeExpression(types[index], sources, visiting)
 
 proc specializationArguments*(evidence: GenericEvidence, origin, instance: Cursor,
     sources: var seq[string]): seq[string] =
@@ -227,34 +275,8 @@ proc specializationArguments*(evidence: GenericEvidence, origin, instance: Curso
   var parameter_set = initHashSet[string]()
   for parameter in parameters: parameter_set.incl parameter
   var bindings: Table[string, string]
-  proc signatureTypes(declaration: Cursor): seq[string] =
-    let formals = declaration.findChildTag("td").findChildTag("formalparams")
-    if formals.cursorIsNil: return
-    var child = formals.childCursor()
-    child.skip # flags
-    result.add child.typeSymbol
-    let owner = declaration.findChildKind(SymbolDef).symName
-    var params: seq[tuple[position: int, symbol: string]]
-    proc collectParams(node: Cursor) =
-      if node.kind != TagLit: return
-      if node.tagIs("sd") and not node.findChildTag("param").cursorIsNil:
-        var parts: seq[Cursor]
-        var part = node.childCursor()
-        while part.hasMore:
-          parts.add part
-          part.skip
-        if parts.len > 10 and parts[10].kind == Symbol and parts[10].symName == owner:
-          params.add (int(parts[7].intVal), node.declarationType)
-      else:
-        var part = node.childCursor()
-        while part.hasMore:
-          collectParams(part)
-          part.skip
-    collectParams(formals)
-    params.sort(proc(a, b: tuple[position: int, symbol: string]): int = cmp(a.position, b.position))
-    for param in params: result.add param.symbol
-  let formal_types = signatureTypes(origin)
-  let actual_types = signatureTypes(instance)
+  let formal_types = evidence.signatureTypes(origin)
+  let actual_types = evidence.signatureTypes(instance)
   if formal_types.len != actual_types.len:
     fail("compiler generic signature arity mismatch")
   for index, formal in formal_types:
@@ -285,32 +307,8 @@ proc signatureKey*(evidence: GenericEvidence, declaration: Cursor): string =
     let limit = typ.sons.len - ord(typ.kind == tyGenericInst)
     for index in 0..<limit:
       result.add "[" & identity(typ.sons[index]) & "]"
-  let descriptor = declaration.findChildTag("td")
-  if descriptor.cursorIsNil:
-    let type_id = declaration.declarationType
-    if type_id notin evidence.types or evidence.types[type_id].kind != tyProc:
-      fail("missing compiler routine type for " & declaration.findChildKind(SymbolDef).symName)
-    let typ = evidence.types[type_id]
-    for index in 1..<typ.sons.len:
-      result.add "\x1f" & identity(typ.sons[index])
-    return
-  let owner = declaration.findChildKind(SymbolDef).symName
-  var params: seq[tuple[position: int, typ: string]]
-  proc collect(node: Cursor) =
-    if node.kind != TagLit: return
-    if node.tagIs("sd") and not node.findChildTag("param").cursorIsNil:
-      var parts: seq[Cursor]
-      var child = node.childCursor()
-      while child.hasMore:
-        parts.add child
-        child.skip
-      if parts[10].kind == Symbol and parts[10].symName == owner:
-        params.add (int(parts[7].intVal), identity(node.declarationType))
-    else:
-      var child = node.childCursor()
-      while child.hasMore:
-        collect(child)
-        child.skip
-  collect(descriptor.findChildTag("formalparams"))
-  params.sort(proc(a, b: tuple[position: int, typ: string]): int = cmp(a.position, b.position))
-  for param in params: result.add "\x1f" & param.typ
+  let types = evidence.signatureTypes(declaration)
+  if types.len == 0:
+    fail("missing compiler routine type for " & declaration.findChildKind(SymbolDef).symName)
+  for index in 1..<types.len:
+    result.add "\x1f" & identity(types[index])
