@@ -1,4 +1,4 @@
-import std/[assertions, os, osproc, strutils, tables, tempfiles]
+import std/[assertions, options, os, osproc, strutils, tables, tempfiles]
 import binny/native_dynlib
 import binny/native_dynlib/[artifacts, model]
 import binny/native_dynlib/staticlib
@@ -79,11 +79,12 @@ block native_export_config_loads_json:
 {
   "includeProcs": [
     {"source": "bindings/*.nim", "name": "*"},
-    {"source": "../support.nim", "name": "load*", "typeArgs": ["../backend.nim:State"]}
+    {"source": "../support.nim", "name": "load*", "typeArgs": ["../backend.nim:State"],
+     "paramTypes": ["../backend.nim:State", "string"]}
   ],
   "excludeProcs": [
     {"source": "producer*.nim", "name": "ignored*"},
-    {"name": "foo="}
+    {"name": "foo=", "paramTypes": []}
   ],
   "typeImports": [
     {"name": "Rect", "module": "bumpy", "export": false, "source": "../bumpy.nim"}
@@ -102,13 +103,26 @@ block native_export_config_loads_json:
   doAssert config.excludeProcs.len == 2
   doAssert not config.requireMatches
   doAssert config.includeProcs[0].matches("bindings/producer.nim", "render")
+  doAssert config.includeProcs[0].paramTypes.isNone
   doAssert config.includeProcs[1].matches("../support.nim", "loadTypeface")
   doAssert config.includeProcs[1].typeArgs == @["../backend.nim:State"]
+  doAssert config.includeProcs[1].paramTypes == some(@["../backend.nim:State", "string"])
   doAssert config.excludeProcs[0].matches("producer.nim", "ignoredDebug")
   doAssert config.excludeProcs[1].matches("support.nim", "foo=")
+  doAssert config.excludeProcs[1].paramTypes == some(newSeq[string]())
   doAssert config.typeImports ==
     [importType("Rect", "bumpy", exported = false, source = "../bumpy.nim")]
   doAssert config.opaqueTypes == @[opaqueType("Renderer", "../renderer.nim")]
+
+block native_export_config_rejects_malformed_parameter_types:
+  let (configFile, configPath) = createTempFile("binny-native-param-types-", ".json")
+  configFile.close()
+  defer:
+    removeFile(configPath)
+  for value in ["null", "1", "[1]", "[\"\"]"]:
+    writeFile(configPath, """{"includeProcs":[{"name":"render","paramTypes":""" & value & "}]}")
+    doAssertRaises NativeExportConfigError:
+      discard loadNativeExportConfig(configPath)
 
 block native_export_config_rejects_invalid_opaque_types:
   doAssert opaqueType("Renderer", "foo\\bar.nim").source == "foo/bar.nim"

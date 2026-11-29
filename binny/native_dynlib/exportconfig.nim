@@ -1,6 +1,6 @@
 ## Configures which public Nim procedures become native dynamic-library exports.
 
-import std/[json, os, strutils]
+import std/[json, options, os, strutils]
 
 type
   NativeExportConfigError* = object of ValueError
@@ -16,6 +16,10 @@ type
     typeArgs*: seq[string] ## Optional exact concrete generic arguments.
       ## Named types use ``source.nim:Type`` relative to the producer source
       ## root, or ``$pkg/source.nim:Type`` for a compiler import root.
+    paramTypes*: Option[seq[string]]
+      ## Optional exact formal parameter types.
+      ## Uses the same spelling as ``typeArgs``. An empty list selects zero
+      ## parameters. An absent list leaves parameter types unrestricted.
 
   NativeTypeImport* = object
     ## Reuses a type declared by an imported Nim module. ``name`` is the
@@ -64,15 +68,25 @@ const defaultForbidExceptions* = defined(features.binny.forbidExceptions)
 proc fail(message: string) {.noinline, noreturn.} =
   raise newException(NativeExportConfigError, message)
 
-func excludeProc*(name: string, source = "", typeArgs: seq[string] = @[]): NativeProcSelector =
+func excludeProc*(
+    name: string, source = "", typeArgs: seq[string] = @[],
+    paramTypes = none(seq[string]),
+): NativeProcSelector =
   ## Selects procedures to exclude by source-relative path and Nim name.
   ## Write quoted names without backticks, for example ``foo=`` or ``for``.
-  NativeProcSelector(source: source.replace('\\', '/'), name: name, typeArgs: typeArgs)
+  NativeProcSelector(
+    source: source.replace('\\', '/'), name: name, typeArgs: typeArgs, paramTypes: paramTypes
+  )
 
-func includeProc*(name: string, source = "", typeArgs: seq[string] = @[]): NativeProcSelector =
+func includeProc*(
+    name: string, source = "", typeArgs: seq[string] = @[],
+    paramTypes = none(seq[string]),
+): NativeProcSelector =
   ## Selects a public procedure to include by source-relative path and Nim name.
   ## Write quoted names without backticks, for example ``foo=`` or ``for``.
-  NativeProcSelector(source: source.replace('\\', '/'), name: name, typeArgs: typeArgs)
+  NativeProcSelector(
+    source: source.replace('\\', '/'), name: name, typeArgs: typeArgs, paramTypes: paramTypes
+  )
 
 func importType*(name, module: string, exported = true, source = "", subclassable = false): NativeTypeImport =
   ## Selects a generated type to reuse from an imported Nim module.
@@ -103,6 +117,10 @@ proc validateSelector(selector: NativeProcSelector, description: string) =
   for argument in selector.typeArgs:
     if argument.len == 0:
       fail(description & " has an empty generic argument")
+  if selector.paramTypes.isSome:
+    for typ in selector.paramTypes.get:
+      if typ.len == 0:
+        fail(description & " has an empty parameter type")
 
 proc validateTypeImport(typeImport: NativeTypeImport, description: string) =
   if typeImport.name.len == 0:
@@ -203,7 +221,7 @@ func globMatches(value, pattern: string): bool =
   result = patternIndex == pattern.len
 
 func matches*(selector: NativeProcSelector, source, name: string): bool =
-  ## Matches source/name; concrete ``typeArgs`` are checked against BIF evidence.
+  ## Matches source and name. Signature filters are checked against BIF evidence.
   let sourceMatches =
     selector.source.len == 0 or
     globMatches(source.replace('\\', '/'), selector.source.replace('\\', '/'))
@@ -220,10 +238,18 @@ proc rejectUnknownFields(
     if key notin allowed:
       fail(description & " has an unknown field: " & key)
 
+proc parseTypeList(node: JsonNode, description: string): seq[string] =
+  if node.kind != JArray:
+    fail(description & " must be an array of strings")
+  for item in node:
+    if item.kind != JString:
+      fail(description & " must contain strings")
+    result.add item.getStr
+
 proc parseSelector(node: JsonNode, field: string, index: int): NativeProcSelector =
   let description = field & "[" & $index & "]"
   node.requireObject(description)
-  node.rejectUnknownFields(["source", "name", "typeArgs"], description)
+  node.rejectUnknownFields(["source", "name", "typeArgs", "paramTypes"], description)
   if not node.hasKey("name") or node["name"].kind != JString:
     fail(description & ".name must be a string")
   if node.hasKey("source") and node["source"].kind != JString:
@@ -237,12 +263,10 @@ proc parseSelector(node: JsonNode, field: string, index: int): NativeProcSelecto
     name: node["name"].getStr,
   )
   if node.hasKey("typeArgs"):
-    if node["typeArgs"].kind != JArray:
-      fail(description & ".typeArgs must be an array of strings")
-    for argument in node["typeArgs"]:
-      if argument.kind != JString:
-        fail(description & ".typeArgs must contain strings")
-      result.typeArgs.add argument.getStr
+    result.typeArgs = parseTypeList(node["typeArgs"], description & ".typeArgs")
+  if node.hasKey("paramTypes"):
+    result.paramTypes =
+      some(parseTypeList(node["paramTypes"], description & ".paramTypes"))
 
 proc parseTypeImport(node: JsonNode, index: int): NativeTypeImport =
   let description = "typeImports[" & $index & "]"

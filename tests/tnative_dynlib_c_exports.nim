@@ -1,4 +1,4 @@
-import std/[assertions, json, os, osproc, strutils, tempfiles]
+import std/[assertions, json, options, os, osproc, strutils, tempfiles]
 import binny/native_dynlib
 import binny/native_dynlib/staticlib
 
@@ -45,12 +45,16 @@ when defined(macosx) or defined(linux) or defined(freebsd) or defined(windows):
       else: newSeq[string]()
     var arguments = @[
       compiler, "c", "--genBif:on", "--app:staticlib", "--mm:arc", "-d:useMalloc",
-      "--nimcache:" & cache, "--out:" & backend,
+      "--nimcache:" & cache, "--out:" & backend, "--path:" & project,
     ]
+    writeFile(cache / nativeCompilerPathsFilename, $(%*{"lib_paths": [project]}))
     arguments.add testFlags
     when defined(linux) or defined(freebsd):
       arguments.add "--passC:-fPIC"
+    let excluded_mode = excludeProc("selectedMode", "selected.nim",
+      paramTypes = some(@["var int"]))
     var config = initNativeExportConfig(
+      excludeProcs = [excluded_mode],
       includeProcs = [
         includeProc("*", "producer.nim"),
         includeProc("otherMarker", "unrelated.nim"),
@@ -59,6 +63,12 @@ when defined(macosx) or defined(linux) or defined(freebsd) or defined(windows):
         includeProc("*", "../dep/pixie.nim"),
         includeProc("*", "../other/common.nim"),
         includeProc("runeLenAt", "*lib/pure/unicode.nim"),
+        includeProc("blend", "selected.nim",
+          paramTypes = some(@["$pkg/dep/common.nim:Value", "../other/common.nim:Value", "int"])),
+        includeProc("selectedArity", "selected.nim", paramTypes = some(newSeq[string]())),
+        includeProc("selectedMode", "selected.nim"),
+        includeProc("selectedGeneric", "selected.nim", typeArgs = @["int"],
+          paramTypes = some(@["int"])),
       ],
       typeImports = [importType("DefaultPoint", "defaults", source = "../dep/defaults.nim")],
       defaultImports = [
@@ -74,7 +84,7 @@ when defined(macosx) or defined(linux) or defined(freebsd) or defined(windows):
     var firstSources: seq[string]
     for rebuild in 0..1:
       if rebuild == 1:
-        config.excludeProcs = @[excludeProc("*", "producer.nim")]
+        config.excludeProcs.add excludeProc("*", "producer.nim")
         # Inactive definitions and an old build description must not influence resolution.
         writeFile(cache / "stale.nim.c", """
 void newImage_u0__OOZOOZOOZdepZcommon(void) {}
@@ -85,6 +95,19 @@ void copy_u1__OOZOOZOOZdepZcommon(void) {}
         writeFile(cache / "stale.c.nif", "not an active incremental artifact")
       discard run(arguments & @[source])
       if rebuild == 0:
+        # A defaulted parameter still participates in the exact signature.
+        var missing = initNativeExportConfig(includeProcs = [includeProc("blend", "selected.nim",
+          paramTypes = some(@["$pkg/dep/common.nim:Value", "../other/common.nim:Value"]))])
+        doAssertRaises NativeStaticLibError:
+          discard publicRoutineSymbols(cache, application, missing, source)
+        missing.requireMatches = false
+        doAssert publicRoutineSymbols(cache, application, missing, source).len == 0
+        let exclude_generic = initNativeExportConfig(
+          includeProcs = [includeProc("selectedGeneric", "selected.nim")],
+          excludeProcs = [excludeProc("selectedGeneric", "selected.nim",
+            paramTypes = some(@["int", "int"]))],
+        )
+        doAssert publicRoutineSymbols(cache, application, exclude_generic, source).len == 2
         for node in parseFile(backend & ".json")["link"]:
           firstSources.add node.getStr
       let root = nativeCRootSourcePath(cache)
@@ -111,9 +134,13 @@ void copy_u1__OOZOOZOOZdepZcommon(void) {}
           doAssert "includedValue" notin readFile(path)
       doAssert checkedUnrelated
       let exports = nativeExportSymbols(cache, application, config)
+      var generics = 0
       for symbol in exports:
         if symbol.nifSymbol.startsWith("readImage."):
           doAssert symbol.cSymbol.startsWith("binny_inline_")
+        if symbol.nifSymbol.startsWith("selectedGeneric."):
+          inc generics
+      doAssert generics == 1
       let initSymbol = nativeInitSymbol(library, findSemanticBifPath(cache, source))
       writeNativeExportList(exportsFile, initSymbol, exports)
       var archiveArguments =
@@ -147,11 +174,19 @@ static:
   doAssert not compiles(other.copy(model.newImage(1, 2)))
   doAssert not compiles(images.copy(1))
   doAssert not declared(model.producerInitialized)
+  doAssert not compiles(blend(other.Value(second: 4), model.Value(first: 3)))
+  doAssert not compiles(selectedArity(5))
 let shared: model.Image = images.readImage("shared")
 doAssert model.copy(shared).width == 6
 let modelRecord: images.Value = model.copy(model.Value(first: 3))
 let otherRecord = other.copy(other.Value(second: 4))
 doAssert modelRecord.first == 3 and otherRecord.second == 4
+doAssert blend(modelRecord, otherRecord) == 17
+doAssert selectedArity() == 12
+var plainValue = 5
+doAssert selectedMode(plainValue) == 8
+doAssert plainValue == 5
+doAssert selectedGeneric(4) == 9
 doAssert other.copy(2) == 102
 let image: Image = newImage(4, 5)
 image.data[0] = 9
@@ -207,7 +242,7 @@ when declared(consumeOwned):
       ] & testFlags & @[consumer])
       let manifest = readFile(temporary / "consumer-cache" / "consumer.json").replace('\\', '/')
       # Compiler cache paths encode separators, but retain these source basenames.
-      for module in ["producer.nim", "common.nim", "pixie.nim"]:
+      for module in ["producer.nim", "common.nim", "pixie.nim", "selected.nim"]:
         doAssert module notin manifest
     completed = true
   else:

@@ -3,6 +3,7 @@ import ../dep/defaults as sharedDefaults
 import ../other/common as otherCommon
 import std/[macros, unicode]
 import unrelated
+import selected
 include "shared.inc"
 discard unrelated.otherMarker()
 
