@@ -237,7 +237,10 @@ proc typeNames*(api: NativeApi): Table[string, string] =
             break
           arguments.add expression
         if arguments.len == typ.genericArguments.len:
-          rendered = nimIdentifier(typ.name) & "[" & arguments.join(", ") & "]"
+          let head = if typ.imported and typ.importModule.len > 0:
+                       aliases[typ.importModule] & "." & nimIdentifier(typ.name)
+                     else: nimIdentifier(typ.name)
+          rendered = head & "[" & arguments.join(", ") & "]"
       of ntProc:
         rendered = knownProcTypeExpression(typ.procInfo, result)
       of ntSequence, ntSet, ntArray, ntOpenArray, ntVarargs, ntPointer, ntRef, ntUncheckedArray, ntRange:
