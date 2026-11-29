@@ -56,6 +56,7 @@ proc generateModuleHeaders*(
     partsPrefix = parts.toLowerAscii & DirSep
     runtime = parts / "runtime"
     names = typeNames(api)
+    routineTypes = typeNames(api, qualifyImports = true)
     interfaces = moduleInterfaces(nimcacheDir, sourceRoot, modules)
     imports = bindingImports(api)
 
@@ -72,7 +73,7 @@ proc generateModuleHeaders*(
     if fileKey == outputKey or fileKey.startsWith(partsPrefix):
       raise newException(NativeArtifactError, "binding module overlaps generated ABI: " & header.path)
     var content = generatedHeader & "import " & importPath(runtime, file) & " as binnyRuntime\n"
-    var types: HashSet[string]
+    var types: HashSet[tuple[name, runtimeName: string]]
     var importedTypes: HashSet[tuple[path, name: string]]
     for typ in api.types:
       if typ.nifSymbol notin interfaces[i] and typ.genericOrigin notin interfaces[i]:
@@ -81,12 +82,20 @@ proc generateModuleHeaders*(
         if typ.exported:
           importedTypes.incl (typ.importModule, nimIdentifier(typ.name))
         continue
-      let name = names.getOrDefault(typ.nifSymbol)
-      if name.len == 0 or typ.nifSymbol == typ.typeId or '[' in name: continue
-      let ident = name.rsplit('.', 1)[^1]
-      types.incl ident
-    for ident in sorted(toSeq(types)):
-      content.add "export binnyRuntime." & ident & "\n"
+      let runtimeName = names.getOrDefault(typ.nifSymbol)
+      if runtimeName.len == 0 or typ.nifSymbol == typ.typeId or '[' in runtimeName:
+        continue
+      types.incl (nimIdentifier(typ.name), runtimeName)
+    var nameCounts: CountTable[string]
+    for item in types:
+      nameCounts.inc item.name.normalize
+    for item in importedTypes:
+      nameCounts.inc item.name.normalize
+    for (name, runtimeName) in sorted(toSeq(types)):
+      if name != runtimeName and nameCounts[name.normalize] == 1:
+        content.add "type " & name & "* = binnyRuntime." & runtimeName & "\n"
+      else:
+        content.add "export binnyRuntime." & runtimeName & "\n"
     var importAliases: Table[string, string]
     for (path, name) in sorted(toSeq(importedTypes)):
       if path notin importAliases:
@@ -117,10 +126,11 @@ proc generateModuleHeaders*(
     let groupApi = NativeApi(
       procs: groupMembers.routines, exceptionBridgeSymbol: api.exceptionBridgeSymbol
     )
-    var content = generatedHeader & "import ./runtime\n"
-    if imports.len > 0: content.add "import " & imports.join(", ") & "\n"
-    content.add generateRootRefConversions(api, names, groupMembers.rootRefs)
-    content.add generateRoutineDeclarations(groupApi, names)
+    var content = generatedHeader & "import ./runtime as binnyRuntime\n"
+    for dependency in imports:
+      content.add "from " & dependency & " import nil\n"
+    content.add generateRootRefConversions(api, routineTypes, groupMembers.rootRefs)
+    content.add generateRoutineDeclarations(groupApi, routineTypes)
     result.add (group & ".nim", content)
     all.add "import " & importPath(group, output) & "\nexport " & name & "\n"
     for owner in owners:

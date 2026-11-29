@@ -133,6 +133,9 @@ static:
   doAssert not declared(model.producerInitialized)
 let shared: model.Image = images.readImage("shared")
 doAssert model.copy(shared).width == 6
+let modelRecord: images.Value = model.copy(model.Value(first: 3))
+let otherRecord = other.copy(other.Value(second: 4))
+doAssert modelRecord.first == 3 and otherRecord.second == 4
 doAssert other.copy(2) == 102
 let image: Image = newImage(4, 5)
 image.data[0] = 9

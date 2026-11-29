@@ -190,7 +190,7 @@ proc importAliases(api: NativeApi): Table[string, string] =
     let name = module.rsplit('/', 1)[^1]
     result[module] = if counts[name] > 1: "binnyImport" & $index else: nimIdentifier(name)
 
-proc typeNames*(api: NativeApi): Table[string, string] =
+proc typeNames*(api: NativeApi, qualifyImports = false): Table[string, string] =
   let aliases = importAliases(api)
   var counts: Table[string, int]
   for typ in api.types:
@@ -205,9 +205,13 @@ proc typeNames*(api: NativeApi): Table[string, string] =
       result[typ.typeId] = typ.name
     elif not typ.isBuiltinType:
       let name =
-        if counts[typ.name] <= 1: nimIdentifier(typ.name)
-        elif typ.imported: aliases[typ.importModule] & "." & nimIdentifier(typ.name)
-        else: nimIdentifier(typ.name & "_" & typ.nifSymbol.rsplit('.', 1)[^1])
+        if typ.imported and (qualifyImports or counts[typ.name] > 1):
+          let moduleName = if typ.importModule.len > 0: aliases[typ.importModule] else: "system"
+          moduleName & "." & nimIdentifier(typ.name)
+        elif counts[typ.name] <= 1:
+          nimIdentifier(typ.name)
+        else:
+          nimIdentifier(typ.name & "_" & typ.nifSymbol.rsplit('.', 1)[^1])
       result[typ.nifSymbol] = name
       result[typ.typeId] = name
       for symbol in typ.equivalentTypeSymbols:

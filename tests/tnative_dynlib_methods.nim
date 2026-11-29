@@ -38,12 +38,17 @@ when defined(macosx) or defined(linux) or defined(freebsd) or defined(windows):
       createDir(application)
       createDir(dependency.parentDir)
       createDir(cache)
+      writeFile(temporary / "language.nim", """
+type LanguageTag* = distinct string
+""")
       writeFile(dependency, """
 import std/[options, tables, times]
+import language
 type
   MouseButton* = enum
     left, right
   Touch* = ref object
+    language*: LanguageTag
     button*: Option[MouseButton]
   Point* = object
     x*, y*: int
@@ -94,6 +99,9 @@ proc storedRange*(window: Window, index: int): Slice[int16] = window.ranges[inde
       writeFile(temporary / "externaltypes.nim", """
 type Box*[T] = ref object
   value*: T
+
+type DerivedWindow* = object
+  external*: string
 """)
       writeFile(source, """
 import siwin/window, externaltypes
@@ -172,6 +180,7 @@ proc newWindow*(): Window = DerivedWindow(value: 40)
       doAssert "export externaltypes.Box" in generated
       doAssert "Box[int]" in generated
       doAssert "Box[string]" in generated
+      doAssert "LanguageTag* = distinct string" in generated
       doAssert "std/options" in generated
       doAssert "std/tables" in generated
       doAssert "RootObj* {.inheritable.} = object\n" in generated
@@ -191,6 +200,8 @@ import std/[options, tables]
 doAssert boxedSize(Box[int](value: 39), Box[string](value: "abc")) == 42
 doAssert boxedWindow(Box[DerivedWindow](value: DerivedWindow(value: 17))) == 17
 let window = newWindow()
+let touch = Touch(language: LanguageTag("en"))
+doAssert string(touch.language) == "en"
 doAssert window.currentValue() == 42
 doAssert window.location() == Point(x: 40, y: 41)
 window.location = Point(x: 20, y: 30)
