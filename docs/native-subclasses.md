@@ -47,6 +47,11 @@ so matching the mode alone does not establish a shared method protocol. Design
 and validate one common protocol, or use an explicit callback instead. Binny
 does not enable vtables automatically.
 
+Use `nim c` for both producer and consumer. Nim 2.4.2 incremental consumers
+can collide generated dynamic-library loader variables across modules, calling
+the wrong function; subclassable bindings reject `nim ic` consumers at compile
+time. This restriction applies to shared subclassable references.
+
 Use the normal C backend with matching Nim versions, ARC or atomic ARC (not
 ORC), allocator (`-d:useMalloc`), thread, vtable and ARC settings on both sides.
 Generated bindings compare the producer and consumer ABI settings and shared

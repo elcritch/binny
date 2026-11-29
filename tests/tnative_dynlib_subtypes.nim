@@ -40,6 +40,14 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
       "--nimcache:" & temporary / "consumer-cache",
       "--out:" & temporary / "consumer",
     ] & flags
+  var incremental = base
+  incremental[1] = "ic"
+  let unsupportedConsumer = execCmdEx(
+    (incremental & @[temporary / "consumer.nim"]).mapIt(it.quoteShell).join(" ")
+  )
+  doAssert unsupportedConsumer.exitCode != 0
+  doAssert "Shared subclassable native references require nim c" in
+    unsupportedConsumer.output
   discard run(base & @["-r", temporary / "consumer.nim"])
   var exports = loadNativeExportConfig(temporary / "exports.json")
   exports.bindingModules = @[
