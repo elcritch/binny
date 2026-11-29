@@ -91,9 +91,17 @@ proc tailValue*(window: Window, span: HSlice[int, BackwardsIndex]): string =
 proc storedSlice*(window: Window, index: int): Slice[int] = window.spans[index]
 proc storedRange*(window: Window, index: int): Slice[int16] = window.ranges[index]
 """)
+      writeFile(temporary / "externaltypes.nim", """
+type Box*[T] = ref object
+  value*: T
+""")
       writeFile(source, """
-import siwin/window
+import siwin/window, externaltypes
+proc boxedSize*(numbers: Box[int], text: Box[string]): int =
+  numbers.value + text.value.len
 type DerivedWindow* = ref object of Window
+proc boxedWindow*(box: Box[DerivedWindow]): int =
+  box.value.value
 method currentValue*(window: DerivedWindow): int = window.value + 2
 method `currentValue=`*(window: DerivedWindow, value: int) = window.value = value + 3
 method location*(window: DerivedWindow): Point =
@@ -116,7 +124,10 @@ proc newWindow*(): Window = DerivedWindow(value: 40)
           includeProc("*", "producer.nim"),
           includeProc("*", "../siwin/window.nim"),
         ],
-        typeImports = [importType("Duration", "std/times")],
+        typeImports = [
+          importType("Duration", "std/times"),
+          importType("Box", "externaltypes", source = "../externaltypes.nim"),
+        ],
       )
       let root_source = nativeCRootSourcePath(cache)
       discard prepareNativeRoutines(cache, application, source, root_source, export_config)
@@ -158,6 +169,9 @@ proc newWindow*(): Window = DerivedWindow(value: 40)
       doAssert config.writeNativeBindings(bindings)
       let generated = readFile(bindings)
       doAssert "siwin/window" notin generated
+      doAssert "export externaltypes.Box" in generated
+      doAssert "Box[int]" in generated
+      doAssert "Box[string]" in generated
       doAssert "std/options" in generated
       doAssert "std/tables" in generated
       doAssert "RootObj* {.inheritable.} = object\n" in generated
@@ -174,6 +188,8 @@ proc newWindow*(): Window = DerivedWindow(value: 40)
       writeFile(consumer, """
 import methods_abi
 import std/[options, tables]
+doAssert boxedSize(Box[int](value: 39), Box[string](value: "abc")) == 42
+doAssert boxedWindow(Box[DerivedWindow](value: DerivedWindow(value: 17))) == 17
 let window = newWindow()
 doAssert window.currentValue() == 42
 doAssert window.location() == Point(x: 40, y: 41)
@@ -217,6 +233,24 @@ doAssert observed == 95
       doAssert "siwin/window.nim" notin readFile(
         temporary / "consumer-cache" / "consumer.json"
       ).replace('\\', '/')
+      var module_config = config
+      module_config.exportConfig.bindingModules = @[
+        NativeBindingModule(path: "headers/boxes", sources: @["../externaltypes.nim"]),
+        NativeBindingModule(path: "headers/operations", sources: @["producer.nim"]),
+      ]
+      doAssert module_config.writeNativeBindings(bindings)
+      doAssert not module_config.writeNativeBindings(bindings)
+      writeFile(consumer, """
+from headers/boxes import Box
+from headers/operations import boxedSize, boxedWindow, DerivedWindow
+doAssert boxedSize(Box[int](value: 39), Box[string](value: "abc")) == 42
+doAssert boxedWindow(Box[DerivedWindow](value: DerivedWindow(value: 17))) == 17
+""")
+      discard run([
+        compiler, "c", "-r", "--mm:arc", "-d:useMalloc", "--path:" & temporary,
+        "--nimcache:" & temporary / "header-consumer-cache", "--out:" & consumer_binary,
+        consumer,
+      ])
       completed = true
   else:
     echo "Skipping native method test: compiler lacks BIF support"

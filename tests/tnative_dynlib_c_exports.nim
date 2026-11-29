@@ -58,6 +58,11 @@ when defined(macosx) or defined(linux) or defined(freebsd) or defined(windows):
       includeProc("*", "../other/common.nim"),
       includeProc("runeLenAt", "*lib/pure/unicode.nim"),
     ])
+    config.bindingModules = @[
+      NativeBindingModule(path: "headers/images", sources: @["../dep/pixie.nim"]),
+      NativeBindingModule(path: "headers/model", sources: @["../dep/common.nim"]),
+      NativeBindingModule(path: "headers/other", sources: @["../other/common.nim"]),
+    ]
     var firstSources: seq[string]
     for rebuild in 0..1:
       if rebuild == 1:
@@ -107,16 +112,36 @@ void copy_u1__OOZOOZOOZdepZcommon(void) {}
       linkNativeDynlib(publicArchive, library, exportsFile, initSymbol, linkerArgs = linkerArgs)
       let bindingConfig = initBifNativeBindingsConfig(source, cache, library, application, config)
       discard bindingConfig.writeNativeBindings(bindings)
+      if rebuild == 0:
+        let runtime = temporary / "direct_abi_parts/runtime.nim"
+        let original = runtime.readFile()
+        var conflicting = bindingConfig
+        conflicting.exportConfig.bindingModules.add NativeBindingModule(
+          path: "Direct_Abi_Parts/runtime", sources: @["producer.nim"],
+        )
+        doAssertRaises ValueError:
+          discard conflicting.writeNativeBindings(bindings)
+        doAssert runtime.readFile() == original
       writeFile(consumer, """
 import direct_abi
+from headers/images import nil
+from headers/model import nil
+from headers/other import nil
+static:
+  doAssert not compiles(other.copy(model.newImage(1, 2)))
+  doAssert not compiles(images.copy(1))
+  doAssert not declared(model.producerInitialized)
+let shared: model.Image = images.readImage("shared")
+doAssert model.copy(shared).width == 6
+doAssert other.copy(2) == 102
 let image: Image = newImage(4, 5)
 image.data[0] = 9
 let duplicate = copy(image)
 doAssert duplicate != image
 doAssert duplicate.width == 4 and duplicate.data[0] == 9
 doAssert copy(image, 2).width == 6
-let other = newImage(4'u16, 5'u16)
-doAssert other == 9 and copy(1) == 101
+let otherValue = newImage(4'u16, 5'u16)
+doAssert otherValue == 9 and copy(1) == 101
 doAssert producerInitialized()
 when declared(producerValue):
   doAssert producerValue() == 112

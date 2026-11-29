@@ -3,7 +3,7 @@
 ## The required NIF/BIF reader support is vendored in ``native_dynlib/nif``.
 
 import std/[os, syncio]
-import native_dynlib/[artifacts, bifreader, exportconfig]
+import native_dynlib/[artifacts, bifreader, exportconfig, moduleheaders]
 
 export exportconfig
 
@@ -64,11 +64,18 @@ proc generateNativeBindings*(config: NativeBindingsConfig): string =
 
 proc writeNativeBindings*(config: NativeBindingsConfig, outputPath: string): bool =
   ## Writes a generated binding module and returns ``true`` when it changed.
-  let content = generateNativeBindings(config)
-  if fileExists(outputPath) and readFile(outputPath) == content:
-    return false
-  let outputDir = outputPath.parentDir
-  if outputDir.len > 0:
-    createDir(outputDir)
-  writeFile(outputPath, content)
-  result = true
+  var files: seq[BindingFile]
+  if config.exportConfig.bindingModules.len == 0:
+    files.add (outputPath, generateNativeBindings(config))
+  else:
+    let api = readBifNativeApi(config.nimcacheDir, config.sourceRoot, config.sourcePath,
+      config.libraryName, config.exportConfig)
+    files = generateModuleHeaders(api, config.nimcacheDir, config.sourceRoot, outputPath,
+      config.exportConfig.bindingModules, config.libraryNameStrdefine)
+  for (path, content) in files:
+    if fileExists(path) and readFile(path) == content:
+      continue
+    if path.parentDir.len > 0:
+      createDir(path.parentDir)
+    writeFile(path, content)
+    result = true

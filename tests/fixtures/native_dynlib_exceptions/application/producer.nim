@@ -20,6 +20,15 @@ proc maybeText*(shouldFail: bool): string =
     raise newException(ValueError, "text failed")
   "text ok"
 
+type TextBatch* = object
+  heading*: string
+  values*: seq[string]
+
+proc readBatch*(shouldFail: bool): TextBatch =
+  if shouldFail:
+    raise newException(ValueError, "batch failed")
+  TextBatch(heading: "batch", values: @["one", "two", "three"])
+
 proc mutateThenFail*(value: var int) =
   value = 41
   raise newException(ValueError, "mutation failed")

@@ -10,6 +10,7 @@ type
   NativeBifError* = object of ValueError
 
   AbiProcEntry = object
+    genericOrigin: string
     nifSymbol: string
     cSymbol: string
     returnTypeSymbol: string
@@ -1200,6 +1201,7 @@ proc parseParamPosition(declaration: Cursor): int =
 
 proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
     layouts: Table[string, AbiTypeEntry]): NativeProc =
+  result.genericOrigin = abi.genericOrigin
   result.name = symbolBase(abi.nifSymbol)
   result.nifSymbol = abi.nifSymbol
   result.cSymbol = abi.cSymbol
@@ -1855,6 +1857,7 @@ proc bifNativeDescription(
 
   for symbol in routines:
     result.procs.add AbiProcEntry(
+      genericOrigin: symbol.genericOrigin,
       nifSymbol: symbol.nifSymbol,
       cSymbol: symbol.cSymbol,
       mayRaise: symbol.mayRaise,
@@ -1945,6 +1948,63 @@ proc applyTypeImports(
     symbols.sort()
     api.types[matchingIndex].equivalentTypeSymbols = symbols
 
+proc configuredGenericImports(
+    imports: openArray[NativeTypeImport],
+    heads: Table[string, string],
+    concrete: openArray[NativeType],
+    modules: openArray[BifModule],
+    nimcacheDir, sourceRoot: string,
+    layouts: Table[string, AbiTypeEntry],
+    instances: var Table[string, NativeType],
+): seq[NativeTypeImport] =
+  # Generic declarations have no concrete layout. Match the configured source
+  # against their nominal BIF symbol, then import each realized argument list.
+  if imports.len == 0:
+    return
+  var sources: Table[string, string]
+  for module in modules:
+    sources[module.identity] = module.sourcePath
+  let paths = nativeCompilerSearchPaths(nimcacheDir)
+  var imports_by_head: Table[string, NativeTypeImport]
+  for item in imports:
+    var matched = ""
+    for type_id, symbol in heads:
+      if symbolBase(symbol) == item.name and
+          includeProc(item.name, item.source).matchesNativeSource(
+            sources[symbolModule(symbol)], sourceRoot, paths, item.name
+          ):
+        if matched.len > 0 and matched != symbol:
+          fail("native type import " & item.name &
+            " matches more than one ABI type; specify its producer source")
+        matched = symbol
+        imports_by_head[type_id] = item
+    if matched.len == 0:
+      result.add item
+    else:
+      for typ in concrete:
+        if typ.name == item.name and
+            includeProc(item.name, item.source).matchesNativeSource(
+              sources.getOrDefault(symbolModule(typ.nifSymbol)), sourceRoot, paths, item.name
+            ):
+          fail("native type import " & item.name &
+            " matches more than one ABI type; specify its producer source")
+
+  var materialized: Table[string, bool]
+  for layout in layouts.values:
+    if layout.genericTypeSymbol in imports_by_head:
+      let item = imports_by_head[layout.genericTypeSymbol]
+      materialized[heads[layout.genericTypeSymbol]] = true
+      instances[layout.typeSymbol] = NativeType(
+        name: item.name, nifSymbol: layout.typeSymbol, typeId: layout.typeSymbol,
+        kind: ntImportedGeneric, size: layout.size, alignment: layout.alignment,
+        imported: true, exported: item.exported, importModule: item.module,
+        genericOrigin: heads[layout.genericTypeSymbol],
+        genericArguments: layout.genericArguments,
+      )
+  for type_id, item in imports_by_head:
+    if heads[type_id] notin materialized:
+      fail("native type import " & item.name & " has no realized generic instance")
+
 proc importedTypeSymbols(
     api: NativeApi, layouts: Table[string, AbiTypeEntry]
 ): Table[string, bool] =
@@ -2032,7 +2092,7 @@ proc buildNativeApi(
         stdContainerModules[module.identity] = "std/" & module.name
 
   var importedGenericTypes: Table[string, NativeType]
-  var std_container_symbols: Table[string, string]
+  var std_container_symbols, generic_heads: Table[string, string]
   var skipStdContainerTypes: Table[string, bool]
   var unmaterializedTypes: seq[NativeType]
   var preferredTypeAliases: seq[PreferredTypeAlias]
@@ -2047,12 +2107,17 @@ proc buildNativeApi(
       if inspectDeclaration:
         if not declaration.findChildTag("type").cursorIsNil and
             not declaration.findChildTag("type0").cursorIsNil:
-          if moduleId in stdContainerModules:
+          let is_generic =
+            not declaration.findChildTag("type0").findChildTag("genericparams").cursorIsNil
+          if moduleId in stdContainerModules or is_generic:
             let type_desc = declaration.findChildTag("td")
             if not type_desc.cursorIsNil:
               let type_id = type_desc.findChildKind(SymbolDef)
               if not type_id.cursorIsNil:
-                std_container_symbols[type_id.symName] = nifSymbol
+                if moduleId in stdContainerModules:
+                  std_container_symbols[type_id.symName] = nifSymbol
+                if is_generic:
+                  generic_heads[type_id.symName] = nifSymbol
           collectStdContainers(
             declaration, stdContainerModules, layouts, importedGenericTypes,
             skipStdContainerTypes,
@@ -2100,11 +2165,15 @@ proc buildNativeApi(
       ):
         importedGenericTypes[typ.typeId] = typ
 
+  let ordinary_imports = configuredGenericImports(
+    typeImports, generic_heads, result.types, description.modules, nimcacheDir, sourceRoot,
+    layouts, importedGenericTypes,
+  )
   for typ in importedGenericTypes.values:
     result.types.add typ
 
   result.applyTypeImports(
-    typeImports, layouts, description.modules, nimcacheDir, sourceRoot
+    ordinary_imports, layouts, description.modules, nimcacheDir, sourceRoot
   )
   var opaqueTypes = importedTypeSymbols(result, layouts)
   var selectedOpaqueTypes: Table[string, bool]

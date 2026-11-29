@@ -74,6 +74,32 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
   doAssert "ORC tracing is not supported" in rejected.output
   var config = loadNativeExportConfig(temporary / "exports.json")
   block:
+    var module_exports = config
+    module_exports.bindingModules = @[
+      NativeBindingModule(path: "headers/buttons", sources: @["producer.nim"]),
+      NativeBindingModule(path: "headers/widgets", sources: @["widgets.nim"]),
+    ]
+    let bindings_config = initBifNativeBindingsConfig(
+      source, cache, cache.parentDir / "libopaque", source.parentDir,
+      module_exports,
+    )
+    doAssert bindings_config.writeNativeBindings(temporary / "opaque_abi.nim")
+    let consumer = temporary / "header_consumer.nim"
+    writeFile(consumer, """
+import headers/buttons
+from headers/widgets import nil
+static:
+  doAssert not compiles(buttons.isNil(default(widgets.Widget)))
+  doAssert not compiles(buttons.`==`(default(widgets.Widget), default(widgets.Widget)))
+var button = newButton("Run")
+let owner: widgets.Widget = button
+button = nil
+doAssert button.isNil and button == default(Button)
+doAssert not widgets.isNil(owner)
+doAssert widgetCaption(owner) == "Run"
+""")
+    discard run(base & @["-r", consumer])
+  block:
     var mixed = config
     mixed.opaqueTypes = mixed.opaqueTypes.filterIt(it.name != "Button")
     try:

@@ -31,7 +31,13 @@ type
     name*: string
     source*: string ## Optional source-relative ownership selector, with ``*`` globs.
 
+  NativeBindingModule* = object
+    ## Output import path and producer-relative modules whose public interfaces it mirrors.
+    path*: string
+    sources*: seq[string]
+
   NativeExportConfig* = object
+    bindingModules*: seq[NativeBindingModule]
     ## When non-empty, only matching public procedures become exports.
     includeProcs*: seq[NativeProcSelector]
     ## Public procedures removed from the native export surface.
@@ -104,6 +110,21 @@ proc validateTypeImport(typeImport: NativeTypeImport, description: string) =
 
 proc validateNativeExportConfig*(config: NativeExportConfig) =
   ## Validates selector spellings before applying an export configuration.
+  var paths: seq[string]
+  for header in config.bindingModules:
+    for part in header.path.split('/'):
+      if part.len == 0 or part[0] notin Letters or
+          not part.allCharsInSet(IdentChars):
+        fail("invalid binding module import path: " & header.path)
+    let key = header.path.normalize
+    if key in paths:
+      fail("duplicate binding module: " & header.path)
+    paths.add key
+    if header.sources.len == 0:
+      fail("binding module has no interface sources: " & header.path)
+    for source in header.sources:
+      if source.len == 0 or source.isAbsolute:
+        fail("binding module source must be relative: " & source)
   for selector in config.excludeProcs:
     selector.validateSelector("native export exclusion")
   for selector in config.includeProcs:
@@ -122,8 +143,10 @@ proc initNativeExportConfig*(
     typeImports: openArray[NativeTypeImport] = [],
     opaqueTypes: openArray[NativeOpaqueType] = [],
     forbidExceptions = defaultForbidExceptions,
+    bindingModules: openArray[NativeBindingModule] = [],
 ): NativeExportConfig =
   ## Creates a validated native export configuration.
+  result.bindingModules = @bindingModules
   result.excludeProcs = @excludeProcs
   result.includeProcs = @includeProcs
   result.requireMatches = requireMatches
@@ -229,7 +252,7 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
 
   root.requireObject("native export config")
   root.rejectUnknownFields(
-    ["includeProcs", "excludeProcs", "requireMatches", "typeImports", "opaqueTypes"],
+    ["includeProcs", "excludeProcs", "requireMatches", "typeImports", "opaqueTypes", "bindingModules"],
     "native export config",
   )
 
@@ -277,6 +300,21 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
         item["name"].getStr, item.getOrDefault("source").getStr
       )
 
+  var bindingModules: seq[NativeBindingModule]
+  if root.hasKey("bindingModules"):
+    let modules = root["bindingModules"]
+    modules.requireObject("bindingModules")
+    for path, sources in modules.pairs:
+      if sources.kind != JArray:
+        fail("bindingModules sources must be an array: " & path)
+      var header = NativeBindingModule(path: path)
+      for source in sources:
+        if source.kind != JString:
+          fail("bindingModules sources must be strings: " & path)
+        header.sources.add source.getStr
+      bindingModules.add header
+
   result = initNativeExportConfig(
-    selectors, requireMatches, includeSelectors, typeImports, opaqueTypes
+    selectors, requireMatches, includeSelectors, typeImports, opaqueTypes,
+    bindingModules = bindingModules
   )

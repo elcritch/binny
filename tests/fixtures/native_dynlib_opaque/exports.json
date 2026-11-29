@@ -10,7 +10,7 @@
     {"source": "producer.nim", "name": "NativeLease"},
     {"source": "producer.nim", "name": "NativeTarget"},
     {"source": "producer.nim", "name": "NativeTableState"},
-    {"source": "producer.nim", "name": "Widget"},
+    {"source": "widgets.nim", "name": "Widget"},
     {"source": "producer.nim", "name": "Button"}
   ]
 }

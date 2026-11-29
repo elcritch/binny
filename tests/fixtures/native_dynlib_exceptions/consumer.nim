@@ -20,6 +20,12 @@ block managed_result_failure:
   doAssertRaises ValueError:
     discard maybeText(true)
 
+block aggregate_result:
+  let batch = readBatch(false)
+  doAssert batch.heading == "batch" and batch.values == @["one", "two", "three"]
+  doAssertRaises ValueError:
+    discard readBatch(true)
+
 block mutation_before_failure:
   var value = 0
   try:
