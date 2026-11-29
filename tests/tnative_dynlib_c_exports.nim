@@ -52,6 +52,7 @@ when defined(macosx) or defined(linux) or defined(freebsd) or defined(windows):
       arguments.add "--passC:-fPIC"
     var config = initNativeExportConfig(includeProcs = [
       includeProc("*", "producer.nim"),
+      includeProc("otherMarker", "unrelated.nim"),
       includeProc("newImage", "../dep/common.nim"),
       includeProc("copy", "../dep/common.nim"),
       includeProc("*", "../dep/pixie.nim"),
@@ -154,10 +155,9 @@ doAssert copy(image, 2).width == 6
 let otherValue = newImage(4'u16, 5'u16)
 doAssert otherValue == 9 and copy(1) == 101
 doAssert producerInitialized()
-when declared(includedValue):
+when declared(producerValue):
   doAssert includedValue(5) == 42
   doAssert includedValue("yes") == "yes!"
-when declared(producerValue):
   doAssert producerValue() == 112
   var narrow: int16
   var wide: int32

@@ -1490,7 +1490,12 @@ proc binnyIteratorFactory(
   # `owner` identifies the semantic module even when a routine was included
   # from a file that may also be included by another module.
   if routines.len > 0:
-    content.add "\n{.push warning[Deprecated]: off.}\n"
+    content.add """
+{.push warning[Deprecated]: off.}
+proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
+  symbol.owner.lineInfoObj.filename == source
+{.pop.}
+"""
   var rootedNames = initHashSet[string]()
   for routine in routines:
     let
@@ -1505,17 +1510,13 @@ proc binnyIteratorFactory(
       content.add "  result = newStmtList()\n"
       content.add "  for symbol in symbols:\n"
       content.add "    let implementation = symbol.getImpl\n"
-      content.add "    if symbol.owner.lineInfoObj.filename == " &
-        source.nimStringLiteral & " and\n"
+      content.add "    if binnyOwnedBy(symbol, " & source.nimStringLiteral & ") and\n"
       content.add "        implementation.kind in {nnkProcDef, nnkFuncDef, " &
         "nnkMethodDef, nnkConverterDef} and\n"
       content.add "        implementation[2].kind == nnkEmpty:\n"
       content.add "      result.add newLetStmt(genSym(nskLet, " &
         "\"binnyRoot\"), symbol)\n"
       content.add "\n" & keepMacro & "()\n"
-
-  if routines.len > 0:
-    content.add "\n{.pop.}\n"
 
   for index, routine in routines:
     if routine.thunkKey in result:
@@ -1532,7 +1533,8 @@ proc binnyIteratorFactory(
       content.add "    let implementation = symbol.getImpl\n"
       content.add "    let position = implementation[0].lineInfoObj\n"
       let declarationFile = if routine.declarationFile.len > 0: routine.declarationFile else: source
-      content.add "    if position.filename == " & declarationFile.nimStringLiteral & " and\n"
+      content.add "    if binnyOwnedBy(symbol, " & source.nimStringLiteral & ") and\n"
+      content.add "        position.filename == " & declarationFile.nimStringLiteral & " and\n"
       if routine.matchParameterTypes:
         content.add "        binnySameParameters(symbol, expected) and\n"
       if routine.expansionFile.len > 0:
