@@ -1,17 +1,44 @@
 ## Registers source declarations and client code for a generated Nim module.
 
-import std/macros
+import std/[macrocache, macros]
 
 const
   nativeNimDeclarationPrefix* = "binnyNativeNimDeclaration"
   nativeNimDeclarationFormat* = "binny-native-nim-v1\n"
+  registeredDeclarations = CacheTable"binny.nativeNim.registered.v1"
 
-macro nativeNim*(binding_module: static[string], sections: untyped): untyped =
-  ## Emits the `shared` section here and in the generated binding module.
-  ## The optional `client` section precedes it in the generated module.
-  ## Generation requires a matching path in the producer's `bindingModules`.
+macro registerNativeNim*(symbol: typed, body: untyped): untyped =
+  ## Lets a DSL attach client code to a symbol it defines. The producer's
+  ## facade selects that symbol in a `nativeNim` project section.
+  when defined(binnyNativeDynlibProducer):
+    symbol.expectKind nnkSym
+    registeredDeclarations[symbol.signatureHash] = newLit(body.repr)
+
+macro emitNativeNim(bindingModule, client, shared: static[string],
+                    symbols: varargs[typed]): untyped =
+  var source = nativeNimDeclarationFormat & bindingModule & "\n" & client
+  for symbol in symbols:
+    symbol.expectKind nnkSym
+    let key = symbol.signatureHash
+    if key notin registeredDeclarations:
+      error("no native client declaration registered for " & symbol.repr, symbol)
+    source.add registeredDeclarations[key].strVal & "\n"
+  source.add shared
+  let payload = newLit(source)
+  let metadata = genSym(nskConst, nativeNimDeclarationPrefix)
+  result = quote do:
+    const `metadata` {.used.} = `payload`
+
+macro nativeNim*(args: varargs[untyped]): untyped =
+  ## Emits `shared` locally and in the generated binding. In the client,
+  ## `client` code and registered `project` symbols precede it. Omit the
+  ## binding path in a facade listed in bindingModules.
+  args.expectKind nnkArgList
+  if args.len notin 1 .. 2:
+    error("nativeNim expects sections and an optional binding module", args)
+  let sections = args[^1]
   sections.expectKind nnkStmtList
-  var shared, client: NimNode
+  var shared, client, project: NimNode
   for section in sections:
     section.expectKind {nnkCall, nnkCommand}
     section.expectLen 2
@@ -20,20 +47,17 @@ macro nativeNim*(binding_module: static[string], sections: untyped): untyped =
       shared = section[1]
     elif section[0].eqIdent("client") and client.isNil:
       client = section[1]
+    elif section[0].eqIdent("project") and project.isNil:
+      project = section[1]
     else:
-      error("nativeNim accepts one shared section and one client section", section)
-  result =
-    if shared.isNil:
-      newStmtList()
-    else:
-      shared.copyNimTree()
+      error("nativeNim accepts one shared, client, and project section each", section)
+  result = if shared.isNil: newStmtList() else: shared.copyNimTree()
   when defined(binnyNativeDynlibProducer):
-    var source = nativeNimDeclarationFormat & binding_module & "\n"
-    if not client.isNil:
-      source.add client.repr & "\n"
-    if not shared.isNil:
-      source.add shared.repr & "\n"
-    let payload = newLit(source)
-    let metadata = genSym(nskConst, nativeNimDeclarationPrefix)
-    result.add quote do:
-      const `metadata` {.used.} = `payload`
+    let bindingModule = if args.len == 2: args[0] else: newLit("")
+    let emit = newCall(bindSym"emitNativeNim", bindingModule,
+      newLit(if client.isNil: "" else: client.repr & "\n"),
+      newLit(if shared.isNil: "" else: shared.repr & "\n"))
+    if not project.isNil:
+      for symbol in project:
+        emit.add symbol.copyNimTree()
+    result.add emit

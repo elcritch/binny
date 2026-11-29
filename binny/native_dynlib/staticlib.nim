@@ -272,7 +272,7 @@ proc compilerRelativeSourcePath(
   elif candidates.len > 0:
     result = candidates[0]
 
-proc readModuleSource(module: var BifModule): string =
+proc readModuleSource*(module: var BifModule): string =
   var cursor = module.buf.beginRead()
   let sourceNode = cursor.findDescendantTag("modulesrc")
   let source = sourceNode.findChildKind(StrLit)

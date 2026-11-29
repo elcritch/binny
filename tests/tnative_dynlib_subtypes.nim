@@ -90,6 +90,7 @@ import headers/widgets, split_abi
 doAssert formatLabel() == "widget!widget!"
 doAssert formatLabel("test", LabelStyle.plain, 1) == "test"
 doAssert decoratedLabel() == nativeDecoratedLabel()
+doAssert widgets.widgetDescription() == "projected widget"
 static: doAssert not compiles(useLabelStyle())
 doAssert useLabelStyle(LabelStyle.annotated) == LabelStyle.annotated
 """,

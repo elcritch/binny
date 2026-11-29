@@ -166,6 +166,20 @@ module. The producer must also have any names used in the `shared` block in
 scope. Calls from a generated template use the same dynamic library as ordinary
 bound routines.
 
+A DSL can use `registerNativeNim(symbol, body)` when it expands a declaration
+to associate client code with that symbol. A facade already listed as a source
+in `bindingModules` can select those declarations directly. Binny resolves
+the destination from the facade and emits the selected symbols in order.
+
+```nim
+import binny/native_dynlib/declarations
+import ./contracts
+
+nativeNim:
+  project:
+    contracts.WidgetEvents
+```
+
 ### Carry over default arguments
 
 Generated procedures and iterators preserve portable defaults such as numbers,

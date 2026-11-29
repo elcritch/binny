@@ -45,12 +45,18 @@ proc importPath(path, fromFile: string): string =
   if not result.startsWith("."): result = "./" & result
 
 proc nativeDeclarations(
-    nimcacheDir, sourcePath: string, modules: seq[NativeBindingModule]
+    nimcacheDir, sourceRoot, sourcePath: string, modules: seq[NativeBindingModule]
 ): seq[seq[string]] =
-  var owners: Table[string, int]
+  var owners, facadeOwners: Table[string, int]
   result.setLen(modules.len)
   for index, header in modules:
     owners[header.path] = index
+    for source in header.sources:
+      let path = expandFilename(sourceRoot / source)
+      if path in facadeOwners and facadeOwners[path] != index:
+        facadeOwners[path] = -1
+      else:
+        facadeOwners[path] = index
   for path in sorted(toSeq(activeSemanticBifPaths(nimcacheDir, sourcePath))):
     var module = bif.load(path)
     for name, _, declaration in module.declarations:
@@ -60,7 +66,16 @@ proc nativeDeclarations(
       if value.cursorIsNil or not value.strVal.startsWith(nativeNimDeclarationFormat):
         continue
       let parts = value.strVal.split('\n', maxsplit = 2)
-      if parts.len == 3 and parts[1] in owners:
+      if parts.len != 3:
+        continue
+      if parts[1].len == 0:
+        let source = module.readModuleSource()
+        let owner = facadeOwners.getOrDefault(source, -1)
+        if owner < 0:
+          raise newException(NativeArtifactError,
+            "nativeNim requires a unique bindingModules entry for " & source)
+        result[owner].add parts[2]
+      elif parts[1] in owners:
         result[owners[parts[1]]].add parts[2]
 
 proc generateModuleHeaders*(
@@ -161,7 +176,7 @@ proc generateModuleHeaders*(
         "\nexport " & name & "\n"
       routineImports[owner].add "import ./" & name & "\n"
     inc index
-  for owner, declarations in nativeDeclarations(nimcacheDir, sourcePath, modules):
+  for owner, declarations in nativeDeclarations(nimcacheDir, sourceRoot, sourcePath, modules):
     if declarations.len == 0:
       continue
     let name = "declarations" & $owner
