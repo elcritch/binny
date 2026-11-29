@@ -1909,6 +1909,7 @@ proc applyTypeImports(
       )
     api.types[matchingIndex].importModule = typeImport.module
     api.types[matchingIndex].imported = true
+    api.types[matchingIndex].sharedRootRef = typeImport.subclassable
     api.types[matchingIndex].exported = typeImport.exported
 
     var equivalents: Table[string, bool]
@@ -2432,12 +2433,30 @@ proc buildNativeApi(
       found = true
     if not found:
       fail("opaque type is absent from native ABI: " & opaque.typeName)
+  # Match opaque descendant payloads to the original shared base declarations.
+  var sharedRefPayloads: Table[string, string]
+  for shared in result.types:
+    if not shared.sharedRootRef:
+      continue
+    var symbol = shared.typeId
+    var seen: seq[string]
+    while symbol in layouts and symbol notin seen:
+      seen.add symbol
+      let layout = layouts[symbol]
+      if layout.kind in ["alias", "ref"]:
+        symbol = layout.elementTypeSymbol
+      else:
+        if layout.kind == "object":
+          sharedRefPayloads[symbol] = shared.nifSymbol
+        break
   for typ in result.types.mitems:
     if typ.opaqueRootRef:
       var ancestors: seq[string]
       for payload in typ.opaqueAncestors:
         if payload in opaqueRefPayloads:
           ancestors.add opaqueRefPayloads[payload]
+        elif payload in sharedRefPayloads:
+          ancestors.add sharedRefPayloads[payload]
       typ.opaqueAncestors = ancestors
   # Source aliases can name an already public dependency record. Retain the
   # selected opaque declaration as the canonical representation of that ABI ID,
@@ -2616,6 +2635,14 @@ proc buildNativeApi(
         result.types.add typeFromLayout(layout)
       represented[layout.typeSymbol] = true
 
+  # An opaque descendant exposes conversions to its shared bases even when no
+  # exported routine mentions the base directly.
+  for typ in result.types:
+    if typ.sharedRootRef and result.types.anyIt(
+        it.opaqueRootRef and typ.nifSymbol in it.opaqueAncestors):
+      requiredTypes[typ.typeId] = true
+      requiredTypes[typ.nifSymbol] = true
+
   var publicTypes: seq[NativeType]
   for typ in result.types:
     var required = typ.typeId in requiredTypes or typ.nifSymbol in requiredTypes
@@ -2714,6 +2741,18 @@ proc readBifNativeApi*(
     compiledOpaqueExports(nimcacheDir, sourceRoot, sourcePath, exportConfig),
     sourceRoot,
   )
+  for shared in compiledOpaqueExports(
+      nimcacheDir, sourceRoot, sourcePath, exportConfig.sharedRootConfig):
+    if not shared.rootRef:
+      fail("subclassable native type must be a RootRef: " & shared.typeName)
+    var matched = false
+    for typ in result.types.mitems:
+      if typ.nifSymbol == shared.nifSymbol and typ.imported:
+        typ.sharedRootRef = true
+        typ.sharedHookPrefix = shared.hookPrefix
+        matched = true
+    if not matched:
+      fail("subclassable native type was not imported: " & shared.typeName)
   if result.procs.anyIt(it.mayRaise):
     result.exceptionBridgeSymbol = nativeExceptionBridgeSymbol(nimcacheDir)
     if result.exceptionBridgeSymbol.len == 0:

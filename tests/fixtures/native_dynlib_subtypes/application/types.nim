@@ -1,0 +1,24 @@
+type
+  Token* = object
+    counter*: ptr int
+
+  Base* = ref object of RootObj
+    name*: string
+    secret: string
+    when defined(mismatchedSubtypeLayout):
+      differentLayout*: int
+    token*: Token
+
+  ProducerChild* = ref object of Base
+    data*: string
+    extra*: Token
+
+proc `=destroy`*(x: Token) =
+  if x.counter != nil:
+    inc x.counter[]
+
+proc `secret=`*(x: Base, value: string) =
+  x.secret = value
+
+proc secretLen*(x: Base): int =
+  x.secret.len

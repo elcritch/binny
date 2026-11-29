@@ -1,0 +1,77 @@
+import std/[assertions, os, osproc, sequtils, strutils, tempfiles]
+import binny/native_dynlib
+
+proc run(arguments: openArray[string]): string =
+  var command: seq[string]
+  for argument in arguments:
+    command.add argument.quoteShell
+  let executed = execCmdEx(command.join(" "))
+  doAssert executed.exitCode == 0, command.join(" ") & "\n" & executed.output
+  executed.output
+
+let compiler = getCurrentCompilerExe()
+let help = execCmdEx(compiler.quoteShell & " --fullhelp")
+if help.exitCode == 0 and "--genBif:on|off" in help.output and
+    fileExists(compiler.parentDir / ("nifler" & ExeExt)):
+  let temporary = createTempDir("binny-native-subtypes-", "")
+  var completed = false
+  defer:
+    if completed:
+      removeDir(temporary)
+    else:
+      echo "Subtype fixture retained at ", temporary
+  copyDir(currentSourcePath.parentDir / "fixtures/native_dynlib_subtypes", temporary)
+  let repo = currentSourcePath.parentDir.parentDir
+  writeFile(temporary / "nim.cfg", "--path:" & repo.escape & "\n")
+  let source = temporary / "application/producer.nim"
+  var flags: seq[string]
+  when defined(release):
+    flags.add "-d:release"
+  discard run(@[compiler, "subtype", "--path:" & repo] & flags & @[source])
+  let base =
+    @[
+      compiler,
+      "c",
+      "--mm:arc",
+      "-d:useMalloc",
+      "--noNimblePath",
+      "--path:" & repo,
+      "--path:" & temporary / "application",
+      "--nimcache:" & temporary / "consumer-cache",
+      "--out:" & temporary / "consumer",
+    ] & flags
+  discard run(base & @["-r", temporary / "consumer.nim"])
+  var exports = loadNativeExportConfig(temporary / "exports.json")
+  exports.bindingModules = @[
+    NativeBindingModule(path: "headers/widgets", sources: @["producer.nim"]),
+    NativeBindingModule(path: "headers/base", sources: @["types.nim"]),
+  ]
+  let headers = initBifNativeBindingsConfig(
+    source,
+    temporary / "cache/c/producer",
+    temporary / "cache/c/libsubtypes",
+    source.parentDir,
+    exports,
+  )
+  doAssert headers.writeNativeBindings(temporary / "split_abi.nim")
+  let splitConsumer = temporary / "split_consumer.nim"
+  writeFile(
+    splitConsumer,
+    readFile(temporary / "consumer.nim").replace(
+      "import subtypes_abi", "import headers/[widgets, base]"
+    ),
+  )
+  discard run(base & @["-r", splitConsumer])
+  let mismatched = execCmdEx(
+    (base & @["-d:mismatchedSubtypeLayout", "-r", temporary / "consumer.nim"])
+      .mapIt(it.quoteShell)
+      .join(" ")
+  )
+  doAssert mismatched.exitCode != 0
+  doAssert "PayloadSize() ==" in mismatched.output
+  let orc = execCmdEx(
+    (base & @["--mm:orc", temporary / "consumer.nim"]).mapIt(it.quoteShell).join(" ")
+  )
+  doAssert orc.exitCode != 0
+  doAssert "ORC tracing is not supported" in orc.output
+  completed = true

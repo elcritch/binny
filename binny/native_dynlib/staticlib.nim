@@ -505,6 +505,12 @@ proc nativeOpaqueExports*(
         fail("duplicate native opaque type: " & selector.name)
     result.add matches[0]
 
+proc sharedRootConfig*(config: NativeExportConfig): NativeExportConfig =
+  ## Reuse the producer RootRef ABI probe for explicitly shared declarations.
+  for item in config.typeImports:
+    if item.subclassable:
+      result.opaqueTypes.add opaqueType(item.name, item.source)
+
 proc applyExportConfig(
     symbols: openArray[NativeExportSymbol],
     sourceRoot: string,
@@ -1447,6 +1453,12 @@ proc binnyIteratorFactory(
     content.add "  type " & storage & " = " & qualified & "\n"
     content.add "  proc " & opaque.hookPrefix &
       "RefAbi(): int {.used, exportc.} = " & rootRefAbiExpression & "\n"
+    content.add "  proc " & opaque.hookPrefix &
+      "IsInstance(value: system.RootRef): bool {.used, exportc.} = value of " & qualified & "\n"
+    content.add "  proc " & opaque.hookPrefix &
+      "PayloadSize(): int {.used, exportc.} = sizeof(typeof(default(" & qualified & ")[]))\n"
+    content.add "  proc " & opaque.hookPrefix &
+      "PayloadAlignment(): int {.used, exportc.} = alignof(typeof(default(" & qualified & ")[]))\n"
     content.add "else:\n"
     content.add "  when " & qualified & " is ref:\n"
     content.add "    type " & storage & " = typeof(default(" & qualified & ")[])\n"
@@ -1693,8 +1705,8 @@ proc prepareNativeRoutines*(
   ## ``cBuildManifest`` selects the compiler JSON build description explicitly
   ## when the cache contains more than one; otherwise it must be unambiguous.
   if cBuildManifest.len == 0 and nimcacheDir.hasIncrementalCArtifacts:
-    if exportConfig.opaqueTypes.len > 0:
-      fail("opaque native exports currently require the normal C backend")
+    if exportConfig.opaqueTypes.len > 0 or exportConfig.sharedRootConfig.opaqueTypes.len > 0:
+      fail("opaque and subclassable native exports currently require the normal C backend")
     let
       statePath = cBuildStatePath(nimcacheDir)
       routines = publicRoutineSymbols(nimcacheDir, sourceRoot, exportConfig, mainSource)
@@ -1736,7 +1748,8 @@ proc prepareNativeRoutines*(
       routines = publicRoutineSymbols(nimcacheDir, sourceRoot, exportConfig, mainSource)
       hooks = nativeHookSymbols(nimcacheDir, sourceRoot)
       opaqueExports =
-        nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, exportConfig)
+        nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, exportConfig) &
+        nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, exportConfig.sharedRootConfig)
     let thunks =
       writeCBackendRoot(cRootSource, mainSource, routines, hooks, opaqueExports)
     let state = %*{
@@ -1764,13 +1777,16 @@ proc nativeExportSymbols*(
   let exceptionBridge = nativeExceptionBridgeSymbol(nimcacheDir)
   if exceptionBridge.len > 0:
     result.add NativeExportSymbol(cSymbol: exceptionBridge)
-  if exportConfig.opaqueTypes.len == 0:
+  let allOpaque = exportConfig.opaqueTypes & exportConfig.sharedRootConfig.opaqueTypes
+  if allOpaque.len == 0:
     return
+  var combined = exportConfig
+  combined.opaqueTypes = allOpaque
   let mainSource = cBuildState(nimcacheDir).getOrDefault("mainSource").getStr
   let definitions = cBackendSymbols(nimcacheDir)
-  for opaque in nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, exportConfig):
+  for opaque in nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, combined):
     let suffixes = if opaque.hookPrefix & "RefAbi" in definitions:
-                     @["RefAbi", "Size", "Alignment"]
+                     @["RefAbi", "Size", "Alignment", "PayloadSize", "PayloadAlignment", "IsInstance"]
                    else:
                      @["Destroy", "Copy", "Size", "Alignment"]
     for suffix in suffixes:

@@ -1,0 +1,25 @@
+{
+  "includeProcs": [
+    {
+      "source": "producer.nim",
+      "name": "*"
+    }
+  ],
+  "typeImports": [
+    {
+      "name": "Base",
+      "module": "types",
+      "subclassable": true
+    },
+    {
+      "name": "ProducerChild",
+      "module": "types"
+    }
+  ],
+  "opaqueTypes": [
+    {
+      "name": "Hidden",
+      "source": "producer.nim"
+    }
+  ]
+}

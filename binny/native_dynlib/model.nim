@@ -86,6 +86,8 @@ type
     equivalentTypeSymbols*: seq[string]
     enumValues*: seq[NativeEnumValue]
     record*: seq[NativeRecordPart]
+    sharedRootRef*: bool
+    sharedHookPrefix*: string
     opaque*: bool
     opaqueRef*: bool
     opaqueRootRef*: bool ## A producer-owned reference with dynamic RTTI.

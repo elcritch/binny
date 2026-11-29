@@ -593,7 +593,8 @@ proc generateTypes(api: NativeApi, names: Table[string, string]): string =
     result.add "\n"
 
 proc generateRootRefConversions*(
-    api: NativeApi, names: Table[string, string], types: openArray[NativeType]
+    api: NativeApi, names: Table[string, string], types: openArray[NativeType],
+    library = "nativeLibrary"
 ): string =
   for typ in types:
     if not typ.opaqueRootRef:
@@ -615,10 +616,25 @@ proc generateRootRefConversions*(
     )
     if not exportsEquality:
       result.add "proc `==`*(a, b: " & name & "): bool {.borrow.}\n"
+    var hasSharedAncestor = false
+    for ancestor in typ.opaqueAncestors:
+      if api.types.anyIt(it.nifSymbol == ancestor and it.sharedRootRef):
+        hasSharedAncestor = true
+    if hasSharedAncestor:
+      result.add "proc " & prefix & "IsInstance(value: system.RootRef): bool " &
+        "{.importc, dynlib: " & library & ".}\n"
     for index, ancestor in typ.opaqueAncestors:
       let base = names[ancestor]
       result.add "converter " & prefix & "Upcast" & $index & "*(value: " & name &
         "): " & base & " {.inline.} = " & base & "(system.RootRef(value))\n"
+      if api.types.anyIt(it.nifSymbol == ancestor and it.sharedRootRef):
+        result.add "proc `of`*(value: " & base & "; target: typedesc[" & name &
+          "]): bool {.inline.} = " & prefix & "IsInstance(system.RootRef(value))\n"
+        result.add "proc toOpaque*(value: " & base & "; target: typedesc[" & name &
+          "]): " & name & " =\n"
+        result.add "  if not value.isNil and not (value of " & name & "):\n"
+        result.add "    raise newException(ObjectConversionDefect, \"invalid opaque reference conversion\")\n"
+        result.add "  " & name & "(system.RootRef(value))\n"
     result.add "\n"
 
 proc generateFieldChecks(
@@ -691,7 +707,7 @@ static:
       result.add "  doAssert sizeof(" & storage & ") == " & $typ.opaqueSize & "\n"
       result.add "  doAssert alignof(" & storage & ") == " & $typ.opaqueAlignment & "\n"
       result.add generateFieldChecks(storage, typ.record, "  ")
-  if api.types.anyIt(it.opaque):
+  if api.types.anyIt(it.opaque or it.sharedRootRef):
     result.add "  when defined(gcOrc) or not (defined(gcArc) or defined(gcAtomicArc)):\n"
     result.add "    {.error: \"Opaque native types require ARC/atomicARC; ORC tracing is not supported.\".}\n"
   result.add "\n"
@@ -813,6 +829,21 @@ proc generateBindingRuntime*(
   result.add "\n{.push dynlib: nativeLibrary.}\n"
 
   for typ in api.types:
+    if typ.sharedRootRef:
+      let name = names[typ.nifSymbol]
+      let prefix = typ.sharedHookPrefix
+      result.add "proc " & prefix & "RefAbi(): int {.importc.}\n"
+      result.add "proc " & prefix & "Size(): int {.importc.}\n"
+      result.add "proc " & prefix & "Alignment(): int {.importc.}\n"
+      result.add "proc " & prefix & "PayloadSize(): int {.importc.}\n"
+      result.add "proc " & prefix & "PayloadAlignment(): int {.importc.}\n"
+      result.add "doAssert " & prefix & "RefAbi() == " & rootRefAbiExpression &
+        ", \"shared subclassable references require matching producer and consumer Nim and ARC configurations\"\n"
+      result.add "doAssert " & prefix & "Size() == sizeof(" & name & ")\n"
+      result.add "doAssert " & prefix & "Alignment() == alignof(" & name & ")\n"
+      result.add "doAssert " & prefix & "PayloadSize() == sizeof(typeof(default(" & name & ")[]))\n"
+      result.add "doAssert " & prefix & "PayloadAlignment() == alignof(typeof(default(" & name & ")[]))\n"
+      continue
     if not typ.opaque:
       continue
     let storage =
