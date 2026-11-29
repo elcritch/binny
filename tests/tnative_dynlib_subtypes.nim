@@ -90,6 +90,19 @@ doAssert baseCounter == 1 and childCounter == 1
 """,
   )
   discard run(base & @["-r", minimalConsumer])
+  # Equal layouts from separate source identities need not share Nim RTTI.
+  let relocated = temporary / "relocated"
+  createDir(relocated)
+  copyFile(temporary / "application/types.nim", relocated / "types.nim")
+  var relocatedBase = base
+  for argument in relocatedBase.mitems:
+    if argument == "--path:" & temporary / "application":
+      argument = "--path:" & relocated
+  let differentIdentity = execCmdEx(
+    (relocatedBase & @["-r", temporary / "consumer.nim"]).mapIt(it.quoteShell).join(" ")
+  )
+  doAssert differentIdentity.exitCode != 0
+  doAssert "incompatible Nim type identity" in differentIdentity.output
   let mismatched = execCmdEx(
     (base & @["-d:mismatchedSubtypeLayout", "-r", temporary / "consumer.nim"])
       .mapIt(it.quoteShell)

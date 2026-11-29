@@ -825,6 +825,27 @@ proc generateBindingRuntime*(
   result.add "proc nativeNimMain() {.cdecl, importc: " & api.initSymbol.escape &
     ", dynlib: nativeLibrary.}\n\n"
   result.add "nativeNimMain()\n"
+  if api.types.anyIt(it.sharedRootRef):
+    # Nim 2's static type metadata carries the same inheritance display used
+    # by `of`. Inspecting metadata avoids allocating or destroying a dummy
+    # object with potentially non-default resource invariants.
+    result.add """
+type BinnyTypeInfoHeader = object
+  destructor: pointer
+  size: int
+  alignment, depth: int16
+  display: ptr UncheckedArray[uint32]
+proc binnyTypeInfo[T](value: T): pointer {.magic: "GetTypeInfoV2", noSideEffect.}
+proc binnySameTypeIdentity(a, b: pointer): bool =
+  let x = cast[ptr BinnyTypeInfoHeader](a)
+  let y = cast[ptr BinnyTypeInfoHeader](b)
+  if x.isNil or y.isNil or x.depth < 0 or x.depth != y.depth or
+      x.display.isNil or y.display.isNil:
+    return false
+  for i in 0 .. int(x.depth):
+    if x.display[i] != y.display[i]: return false
+  true
+"""
   # A pushed nimcall would also override nested closure iterator types.
   result.add "\n{.push dynlib: nativeLibrary.}\n"
 
@@ -837,12 +858,14 @@ proc generateBindingRuntime*(
       result.add "proc " & prefix & "Alignment(): int {.importc.}\n"
       result.add "proc " & prefix & "PayloadSize(): int {.importc.}\n"
       result.add "proc " & prefix & "PayloadAlignment(): int {.importc.}\n"
+      result.add "proc " & prefix & "TypeInfo(): pointer {.importc.}\n"
       result.add "doAssert " & prefix & "RefAbi() == " & rootRefAbiExpression &
         ", \"shared subclassable references require matching producer and consumer Nim and ARC configurations\"\n"
       result.add "doAssert " & prefix & "Size() == sizeof(" & name & ")\n"
       result.add "doAssert " & prefix & "Alignment() == alignof(" & name & ")\n"
       result.add "doAssert " & prefix & "PayloadSize() == sizeof(typeof(default(" & name & ")[]))\n"
       result.add "doAssert " & prefix & "PayloadAlignment() == alignof(typeof(default(" & name & ")[]))\n"
+      result.add "doAssert binnySameTypeIdentity(" & prefix & "TypeInfo(), binnyTypeInfo(default(typeof(default(" & name & ")[])))), \"shared subclassable reference has incompatible Nim type identity\"\n"
       continue
     if not typ.opaque:
       continue

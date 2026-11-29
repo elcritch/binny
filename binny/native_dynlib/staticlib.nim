@@ -1439,6 +1439,7 @@ proc binnyIteratorFactory(
     content.add "  result = move(binnyPendingException)\n"
 
   if opaqueExports.len > 0:
+    content.add "\nproc binnyTypeInfo[T](value: T): pointer {.magic: \"GetTypeInfoV2\", noSideEffect.}\n"
     content.add "\nwhen defined(gcOrc) or not (defined(gcArc) or defined(gcAtomicArc)):\n"
     content.add "  {.error: \"Opaque native types require ARC/atomicARC; ORC tracing is not supported.\".}\n"
     content.add "when not defined(useMalloc):\n"
@@ -1455,6 +1456,8 @@ proc binnyIteratorFactory(
       "RefAbi(): int {.used, exportc.} = " & rootRefAbiExpression & "\n"
     content.add "  proc " & opaque.hookPrefix &
       "IsInstance(value: system.RootRef): bool {.used, exportc.} = value of " & qualified & "\n"
+    content.add "  proc " & opaque.hookPrefix &
+      "TypeInfo(): pointer {.used, exportc.} = binnyTypeInfo(default(typeof(default(" & qualified & ")[])))\n"
     content.add "  proc " & opaque.hookPrefix &
       "PayloadSize(): int {.used, exportc.} = sizeof(typeof(default(" & qualified & ")[]))\n"
     content.add "  proc " & opaque.hookPrefix &
@@ -1786,7 +1789,7 @@ proc nativeExportSymbols*(
   let definitions = cBackendSymbols(nimcacheDir)
   for opaque in nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, combined):
     let suffixes = if opaque.hookPrefix & "RefAbi" in definitions:
-                     @["RefAbi", "Size", "Alignment", "PayloadSize", "PayloadAlignment", "IsInstance"]
+                     @["RefAbi", "Size", "Alignment", "PayloadSize", "PayloadAlignment", "IsInstance", "TypeInfo"]
                    else:
                      @["Destroy", "Copy", "Size", "Alignment"]
     for suffix in suffixes:

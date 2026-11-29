@@ -17,8 +17,10 @@ an import for each base that clients may subclass:
 
 The producer and consumer must resolve `myapi/types` to the same declaration,
 including its package and module identity, and use compatible compile-time
-options and dependencies. Any types in its fields must also be available to the
-consumer. A declaration module containing renderer dependencies therefore still
+options and dependencies. Identical files copied into different source trees
+can have different Nim runtime identities; use a shared source location or an
+installation that produces matching Nim identities. Any types in its fields
+must also be available to the consumer. A declaration module containing renderer dependencies therefore still
 requires those dependencies: Binny does not invent a hidden inheritable layout.
 A generated `opaqueTypes` reference is a handle, not an inheritable Nim class;
 select the actual shared base with `typeImports` instead.
@@ -36,7 +38,8 @@ image. The library and consumer code must stay loaded while their objects exist.
 Use the normal C backend with matching Nim versions, ARC or atomic ARC (not
 ORC), allocator (`-d:useMalloc`), thread and ARC settings on both sides.
 Generated bindings compare the producer and consumer ABI settings and shared
-base payload size and alignment at load time. These checks do not establish
-field-by-field identity or detect all incompatible build flags; distributing
-one declaration module and matching build configurations is essential. This is
+base payload size and alignment and the compiler's inheritance type identity
+at load time. A mismatch fails before application code passes objects across the
+boundary. These checks do not establish field-by-field layout identity or
+detect all incompatible build flags; distributing one declaration module and matching build configurations is essential. This is
 a Nim ABI between compatible builds, not a stable C ABI.
