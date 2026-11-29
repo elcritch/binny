@@ -145,6 +145,31 @@ one library initialization and the same type and overload declarations.
 Staging the library also generates these modules. Distribute the generated
 directory tree alongside the library.
 
+### Include Nim declarations in generated bindings
+
+Use `nativeNim` for templates or macro invocations that consumers must compile
+as Nim source. The `shared` block stays in the producer module and appears in
+both the named `bindingModules` output and the aggregate binding. The optional
+`client` block supplies imports or aliases for the generated module.
+
+```nim
+import binny/native_dynlib/declarations
+
+nativeNim("plugin/bindings/app"):
+  shared:
+    template activeWindowTitle*(): string = getTitle(activeWindow())
+```
+
+Generated declarations can refer to the types and routines bound for the named
+module. The producer must also have any names used in the `shared` block in
+scope. Calls from a generated template use the same dynamic library as ordinary
+bound routines.
+
+Bindings carry over supported defaults from procedure signatures, including
+string and signed-integer literals, booleans, and enum members. Defaults that
+call producer routines still require an explicit API when consumers need to
+automatically supply the argument.
+
 ### Propagate exceptions
 
 When a selected procedure has inferred or explicit exception effects, Binny can

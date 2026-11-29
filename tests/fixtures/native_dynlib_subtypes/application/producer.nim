@@ -1,3 +1,4 @@
+import binny/native_dynlib/declarations
 import types
 import ../protocol
 discard sizeof(ExternalBase)
@@ -46,3 +47,32 @@ proc makeHidden*(baseCounter, childCounter: ptr int): Hidden =
 
 proc callNumber*(x: Base): int {.raises: [].} =
   number(x)
+
+type LabelStyle* {.pure.} = enum
+  plain
+  annotated
+
+proc formatLabel*(
+    label = "widget", style = LabelStyle.annotated, repeatCount = 2, active = true
+): string {.raises: [].} =
+  if active:
+    for index in 0 ..< repeatCount:
+      result.add label
+      if style == LabelStyle.annotated:
+        result.add '!'
+
+var currentLabelStyle = LabelStyle.plain
+
+proc useLabelStyle*(style = currentLabelStyle): LabelStyle {.raises: [].} =
+  style
+
+const labelPrefix = "> "
+nativeNim("headers/widgets"):
+  client:
+    const labelPrefix = "> "
+  shared:
+    template decoratedLabel*(): string =
+      labelPrefix & formatLabel()
+
+proc nativeDecoratedLabel*(): string {.raises: [].} =
+  decoratedLabel()

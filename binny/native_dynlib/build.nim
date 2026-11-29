@@ -215,6 +215,7 @@ proc compileProducer(
   arguments.add config.nimArgs
   arguments.add [
     "--genBif:on",
+    "-d:binnyNativeDynlibProducer",
     "--app:staticlib",
     "--nimcache:" & config.producerCache,
     "--out:" & config.backendOutput,

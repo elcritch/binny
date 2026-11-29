@@ -718,7 +718,9 @@ static:
 func hasLengthArgument(nimType: string): bool =
   nimType.startsWith("openArray[") or nimType.startsWith("varargs[")
 
-proc params(procInfo: NativeProc, names: Table[string, string]): string =
+proc params(
+    procInfo: NativeProc, names: Table[string, string], includeDefaults = false
+): string =
   var parts: seq[string] = @[]
   let hasHiddenLengths = procInfo.params.anyIt(it.hiddenLengthCount > 0)
   var mangledTypes: seq[MangledType]
@@ -761,8 +763,15 @@ proc params(procInfo: NativeProc, names: Table[string, string]): string =
       parts.add nimIdentifier(param.name) & ": " & logicalType
     else:
       let modifier = if param.byVar: "var " elif param.bySink: "sink " else: ""
-      parts.add nimIdentifier(param.name) & ": " & modifier &
-        nimType(param.typeSymbol, names)
+      let typeName = nimType(param.typeSymbol, names)
+      var declaration = nimIdentifier(param.name) & ": " & modifier & typeName
+      if includeDefaults and param.defaultValue.len > 0:
+        declaration.add " = "
+        if param.defaultIsEnum:
+          declaration.add typeName & "." & nimIdentifier(param.defaultValue)
+        else:
+          declaration.add param.defaultValue
+      parts.add declaration
   result = parts.join("; ")
 
 proc arguments(procInfo: NativeProc): string =
@@ -935,16 +944,16 @@ proc generateRoutineDeclarations*(api: NativeApi, names: Table[string, string]):
 
   for index, procInfo in api.procs:
     let returnDecl = returnDeclaration(procInfo, names)
-    let formals = params(procInfo, names)
     if procInfo.iteratorRoutine:
       let factory = "binnyIteratorFactory" & $index
       result.add "\nproc " & factory & "(): BinnyIterator" & $index &
         " {.importc: " & procInfo.cSymbol.escape & ".}\n"
     elif procInfo.mayRaise:
-      result.add "\nproc binnyNativeProc" & $index & "(" & formals & ")" & returnDecl
+      result.add "\nproc binnyNativeProc" & $index & "(" & params(procInfo, names) & ")" & returnDecl
       result.add " {.importc: " & procInfo.cSymbol.escape & ".}\n"
     else:
-      result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" & formals & ")" & returnDecl
+      result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" &
+        params(procInfo, names, includeDefaults = true) & ")" & returnDecl
       result.add " {.importc: " & procInfo.cSymbol.escape
       if procInfo.discardable:
         result.add ", discardable"
@@ -958,7 +967,7 @@ proc generateRoutineDeclarations*(api: NativeApi, names: Table[string, string]):
     if procInfo.mayRaise and not procInfo.iteratorRoutine:
       let returnDecl = returnDeclaration(procInfo, names)
       result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" &
-        params(procInfo, names) & ")" & returnDecl
+        params(procInfo, names, includeDefaults = true) & ")" & returnDecl
       if procInfo.discardable:
         result.add " {.discardable.}"
       result.add " =\n"
@@ -981,7 +990,7 @@ proc generateRoutineDeclarations*(api: NativeApi, names: Table[string, string]):
       let value = iteratorLocalName(procInfo, "binnyValue")
       var arguments = procInfo.params.mapIt(nimIdentifier(it.name)).join(", ")
       result.add "\niterator " & nimIdentifier(procInfo.name) & "*(" &
-        params(procInfo, names) & ")" & return_decl
+        params(procInfo, names, includeDefaults = true) & ")" & return_decl
       if procInfo.closureEnv:
         result.add " {.closure.}"
       result.add " =\n  let " & state & " = binnyIteratorFactory" & $index & "()\n"

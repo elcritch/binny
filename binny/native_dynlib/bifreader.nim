@@ -210,7 +210,7 @@ proc bifEnum(node: Cursor): seq[NativeEnumValue] =
     of Symbol:
       if not children.symName.startsWith("`t"):
         result.add NativeEnumValue(
-          name: symbolBase(children.symName), ordinal: nextOrdinal
+          name: symbolBase(children.symName), nifSymbol: children.symName, ordinal: nextOrdinal
         )
         inc nextOrdinal
     of TagLit:
@@ -224,6 +224,7 @@ proc bifEnum(node: Cursor): seq[NativeEnumValue] =
           case fields.kind
           of SymbolDef:
             value.name = symbolBase(fields.symName)
+            value.nifSymbol = fields.symName
           of TagLit:
             if fields.tagName == "enumfield":
               sawMarker = true
@@ -1184,6 +1185,37 @@ proc parseParam(declaration: Cursor): NativeParam =
   if result.typeSymbol.len == 0:
     fail("native ABI only supports value parameters: " & result.name)
 
+proc readParamDefault(
+    value: Cursor, layouts: Table[string, AbiTypeEntry], param: var NativeParam
+) =
+  # Only emit expressions whose meaning is available from the ABI signature.
+  # Calls and references to producer state need an explicit client API.
+  if not value.hasMore:
+    return
+  let ordinal = typeOrdinal(param.typeSymbol)
+  if value.kind == Symbol:
+    let member = symbolBase(value.symName)
+    case ordinal
+    of ord(tyBool):
+      if member in ["true", "false"] and
+          symbolModule(value.symName) == symbolModule(param.typeSymbol):
+        param.defaultValue = member
+    of ord(tyEnum):
+      let layout = layouts.getOrDefault(param.typeSymbol)
+      if layout.enumValues.anyIt(it.nifSymbol == value.symName):
+        param.defaultValue = member
+        param.defaultIsEnum = true
+    else:
+      discard
+  elif value.tagIs("strlit") and ordinal in [ord(tyString), ord(tyCString)]:
+    let literal = value.findChildKind(StrLit)
+    if not literal.cursorIsNil:
+      param.defaultValue = literal.strVal.escape
+  elif value.tagIs("intlit") and ordinal in ord(tyInt) .. ord(tyInt64):
+    let literal = value.findChildKind(IntLit)
+    if not literal.cursorIsNil:
+      param.defaultValue = $literal.intVal
+
 proc parseParamPosition(declaration: Cursor): int =
   var
     children = declaration.childCursor()
@@ -1249,26 +1281,27 @@ proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
     children.skip
   type IndexedParam = tuple[position: int, param: NativeParam]
 
-  proc collectParams(node: Cursor, params: var seq[IndexedParam]) =
+  proc collectParams(node: Cursor, owner: string, layouts: Table[string, AbiTypeEntry],
+      params: var seq[IndexedParam]) =
     var nested = node.childCursor()
     while nested.hasMore:
       if nested.kind == TagLit:
         if nested.tagName == "sd" and not nested.findChildTag("param").cursorIsNil:
-          var belongsToProc = false
           var fields = nested.childCursor()
           while fields.hasMore:
-            if fields.kind == Symbol and fields.symName == abi.nifSymbol:
-              belongsToProc = true
+            if fields.kind == Symbol and fields.symName == owner:
+              var param = nested.parseParam
+              fields.skip # The parameter's default AST follows its owner.
+              readParamDefault(fields, layouts, param)
+              params.add (nested.parseParamPosition, param)
               break
             fields.skip
-          if belongsToProc:
-            params.add (nested.parseParamPosition, nested.parseParam)
         else:
-          collectParams(nested, params)
+          collectParams(nested, owner, layouts, params)
       nested.skip
 
   var params: seq[IndexedParam]
-  collectParams(formals, params)
+  collectParams(formals, abi.nifSymbol, layouts, params)
   params.sort(
     proc(left, right: IndexedParam): int =
       cmp(left.position, right.position)

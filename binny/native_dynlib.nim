@@ -71,7 +71,7 @@ proc writeNativeBindings*(config: NativeBindingsConfig, outputPath: string): boo
     let api = readBifNativeApi(config.nimcacheDir, config.sourceRoot, config.sourcePath,
       config.libraryName, config.exportConfig)
     files = generateModuleHeaders(api, config.nimcacheDir, config.sourceRoot, outputPath,
-      config.exportConfig.bindingModules, config.libraryNameStrdefine)
+      config.exportConfig.bindingModules, config.libraryNameStrdefine, sourcePath = config.sourcePath)
   for (path, content) in files:
     if fileExists(path) and readFile(path) == content:
       continue

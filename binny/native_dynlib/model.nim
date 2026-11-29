@@ -26,6 +26,7 @@ type
 
   NativeEnumValue* = object
     name*: string
+    nifSymbol*: string
     ordinal*: int64
 
   NativeField* = object
@@ -102,6 +103,8 @@ type
     bySink*: bool ## Transfers ownership; callers copy only when later reads require it.
     lowering*: NativeLoweringMode
     hiddenLengthCount*: int
+    defaultValue*: string ## A client-safe literal or enum member.
+    defaultIsEnum*: bool
 
   NativeProc* = object
     genericOrigin*: string
