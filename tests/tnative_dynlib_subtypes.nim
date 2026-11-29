@@ -62,6 +62,34 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     ),
   )
   discard run(base & @["-r", splitConsumer])
+  # The shared base must remain available for conversions even when only its
+  # opaque descendant appears in the exported routine signatures.
+  var descendantOnly = loadNativeExportConfig(temporary / "exports.json")
+  descendantOnly.includeProcs = @[includeProc("makeHidden", "producer.nim")]
+  descendantOnly.typeImports = descendantOnly.typeImports.filterIt(it.name == "Base")
+  let minimal = initBifNativeBindingsConfig(
+    source,
+    temporary / "cache/c/producer",
+    temporary / "cache/c/libsubtypes",
+    source.parentDir,
+    descendantOnly,
+  )
+  doAssert minimal.writeNativeBindings(temporary / "minimal_abi.nim")
+  let minimalConsumer = temporary / "minimal_consumer.nim"
+  writeFile(
+    minimalConsumer,
+    """
+import minimal_abi
+var baseCounter, childCounter: int
+block:
+  let widget = makeHidden(addr baseCounter, addr childCounter)
+  let base: Base = widget
+  doAssert base of Hidden
+  doAssert not toOpaque(base, Hidden).isNil
+doAssert baseCounter == 1 and childCounter == 1
+""",
+  )
+  discard run(base & @["-r", minimalConsumer])
   let mismatched = execCmdEx(
     (base & @["-d:mismatchedSubtypeLayout", "-r", temporary / "consumer.nim"])
       .mapIt(it.quoteShell)
