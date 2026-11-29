@@ -815,15 +815,21 @@ proc defaultAlias(items: var seq[string], key, prefix: string): string =
 proc explicitNilOverloads(
     api: NativeApi, names: Table[string, string]
 ): Table[string, seq[seq[int]]] =
-  var opaqueRefs: HashSet[string]
+  var opaqueRefs, ordinaryRefs: HashSet[string]
   for typ in api.types:
     if typ.opaqueRef:
       opaqueRefs.incl names[typ.nifSymbol]
+    elif typ.kind in {ntRef, ntRefObject, ntProc}:
+      let name = knownTypeExpression(typ.typeId, names)
+      if name.len > 0:
+        ordinaryRefs.incl name
   if opaqueRefs.len == 0:
     return
 
   var original: HashSet[RoutineSignature]
-  var candidates: seq[tuple[routine: string, key: RoutineSignature, params: seq[int]]]
+  var candidates: seq[
+    tuple[routine: string, key, singleNilKey: RoutineSignature, params: seq[int]]
+  ]
   var occurrences: CountTable[RoutineSignature]
   for routine in api.procs:
     if routine.iteratorRoutine:
@@ -832,17 +838,21 @@ proc explicitNilOverloads(
     original.incl (name, params(routine, names, typesOnly = true))
     var nullable: seq[int]
     for index, param in routine.params:
+      let typeName = knownTypeExpression(param.typeSymbol, names)
+      if not param.byVar and typeName in ordinaryRefs:
+        # This existing overload already accepts a literal nil without a converter.
+        original.incl (name, params(routine, names, nilParams = [index], typesOnly = true))
       if not param.defaultExpr.isNil and param.defaultExpr.kind == ndLiteral and
-          param.defaultExpr.value == "nil" and
-          knownTypeExpression(param.typeSymbol, names) in opaqueRefs:
+          param.defaultExpr.value == "nil" and typeName in opaqueRefs:
         nullable.add index
     for first in 0..<nullable.len:
       let indices = nullable[first..^1]
       let key = (name, params(routine, names, nilParams = indices, typesOnly = true))
-      candidates.add (routine.nifSymbol, key, indices)
+      let singleNilKey = (name, params(routine, names, nilParams = [indices[0]], typesOnly = true))
+      candidates.add (routine.nifSymbol, key, singleNilKey, indices)
       occurrences.inc key
-  for (routine, key, indices) in candidates:
-    if occurrences[key] == 1 and key notin original:
+  for (routine, key, singleNilKey, indices) in candidates:
+    if occurrences[key] == 1 and key notin original and singleNilKey notin original:
       result.mgetOrPut(routine, @[]).add indices
 
 proc renderDefault(

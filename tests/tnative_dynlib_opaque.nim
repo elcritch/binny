@@ -102,7 +102,8 @@ doAssert widgetCaption() == ""
     discard run(base & @["-r", consumer])
     let selective = temporary / "selective_consumer.nim"
     writeFile(selective, """
-from headers/buttons import widgetCaption, missingStates, explicitNilChoice, ambiguousNilChoice
+from headers/buttons import
+  widgetCaption, missingStates, explicitNilChoice, ambiguousNilChoice, ordinaryNilChoice
 
 doAssert widgetCaption() == ""
 doAssert widgetCaption(nil) == ""
@@ -113,6 +114,7 @@ doAssert missingStates(widget = nil)
 doAssert explicitNilChoice() == 1
 doAssert explicitNilChoice(nil) == 2
 static: doAssert not compiles(ambiguousNilChoice(nil))
+doAssert ordinaryNilChoice(nil) == 2
 """)
     discard run(base & @["-r", selective])
   block:

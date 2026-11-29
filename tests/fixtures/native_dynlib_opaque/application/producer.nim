@@ -66,6 +66,10 @@ proc explicitNilChoice*(drawing: typeof(nil)): int = 2
 proc ambiguousNilChoice*(drawing: NativeDrawingState = nil): int = 1
 proc ambiguousNilChoice*(widget: Widget = nil): int = 2
 
+type PlainRef* = ref object
+proc ordinaryNilChoice*(drawing: NativeDrawingState = nil): int = 1
+proc ordinaryNilChoice*(plain: PlainRef): int = 2
+
 proc buttonLeaseLabel*(button: Button): string =
   button.lease.label
 
