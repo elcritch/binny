@@ -6,6 +6,15 @@ proc doubleValue*(value: int): int {.raises: [].} =
 proc failValue*(message: string): int =
   raise newException(ValueError, message)
 
+proc toExternalValue(amount: int): ExternalValue =
+  ExternalValue(amount: amount)
+
+proc sumPositive*(values: varargs[ExternalValue, toExternalValue]): int =
+  for value in values:
+    if value.amount < 0:
+      raise newException(ValueError, "negative amount")
+    result += value.amount
+
 proc maybeText*(shouldFail: bool): string =
   if shouldFail:
     raise newException(ValueError, "text failed")

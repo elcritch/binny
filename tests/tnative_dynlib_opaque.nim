@@ -73,6 +73,14 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
   doAssert rejected.exitCode != 0
   doAssert "ORC tracing is not supported" in rejected.output
   var config = loadNativeExportConfig(temporary / "exports.json")
+  block:
+    var mixed = config
+    mixed.opaqueTypes = mixed.opaqueTypes.filterIt(it.name != "Button")
+    try:
+      discard readBifNativeApi(cache, source.parentDir, source, "libopaque", mixed)
+      doAssert false, "a concrete child would expose its opaque ancestor's payload"
+    except NativeBifError as error:
+      doAssert "concrete type Button inherits from opaque Widget" in error.msg
   config.opaqueTypes.add opaqueType("Missing", "producer.nim")
   doAssertRaises NativeStaticLibError:
     discard initBifNativeBindingsConfig(

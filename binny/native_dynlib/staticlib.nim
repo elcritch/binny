@@ -9,6 +9,7 @@ import nif/[bif, nifcore, nifcoreparse, nifqueries]
 import cachepaths
 import exportconfig
 import genericexports
+from model import rootRefAbiExpression
 
 export cachepaths
 
@@ -48,6 +49,7 @@ type
 
   NativeOpaqueExport* = object
     sourcePath*, typeName*, nifSymbol*, hookPrefix*: string
+    rootRef*: bool
 
   CDefinition = object
     nifSymbol: string
@@ -1092,6 +1094,15 @@ proc cBackendSymbols(nimcacheDir: string): HashSet[string] =
     for definition in cFunctionDefinitions(path):
       result.incl definition
 
+proc compiledOpaqueExports*(
+    nimcacheDir, sourceRoot, mainSource: string, config: NativeExportConfig
+): seq[NativeOpaqueExport] =
+  result = nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, config)
+  if result.len > 0:
+    let definitions = cBackendSymbols(nimcacheDir)
+    for opaque in result.mitems:
+      opaque.rootRef = opaque.hookPrefix & "RefAbi" in definitions
+
 proc resolveCNativeSymbols(
     nimcacheDir: string, symbols: openArray[NativeExportSymbol]
 ): seq[NativeExportSymbol] =
@@ -1386,22 +1397,27 @@ proc binnyIteratorFactory(
     let qualified =
       aliases[opaque.sourcePath] & "." & opaque.typeName.nimQuotedIdentifier
     let storage = opaque.hookPrefix & "Storage"
-    content.add "\nwhen " & qualified & " is ref:\n"
-    content.add "  type " & storage & " = typeof(default(" & qualified & ")[])\n"
-    content.add "else:\n  type " & storage & " = " & qualified & "\n"
-    content.add "static:\n  doAssert sizeof(" & storage & ") >= 0\n"
-    content.add "  doAssert alignof(" & storage & ") > 0\n"
+    # Only RootObj descendants have a producer RTTI destructor and alignment.
+    # Other opaque ref/value records keep the existing payload-copy ABI.
+    content.add "\nwhen " & qualified & " is system.RootRef:\n"
+    content.add "  type " & storage & " = " & qualified & "\n"
+    content.add "  proc " & opaque.hookPrefix &
+      "RefAbi(): int {.used, exportc.} = " & rootRefAbiExpression & "\n"
+    content.add "else:\n"
+    content.add "  when " & qualified & " is ref:\n"
+    content.add "    type " & storage & " = typeof(default(" & qualified & ")[])\n"
+    content.add "  else:\n    type " & storage & " = " & qualified & "\n"
+    content.add "  proc " & opaque.hookPrefix &
+      "Destroy(value: pointer) {.used, exportc.} =\n"
+    content.add "    reset(cast[ptr " & storage & "](value)[])\n"
+    content.add "  proc " & opaque.hookPrefix &
+      "Copy(dest, source: pointer) {.used, exportc.} =\n"
+    content.add "    cast[ptr " & storage & "](dest)[] = cast[ptr " & storage &
+      "](source)[]\n"
     content.add "proc " & opaque.hookPrefix & "Size(): int {.used, exportc.} = sizeof(" &
       storage & ")\n"
     content.add "proc " & opaque.hookPrefix &
       "Alignment(): int {.used, exportc.} = alignof(" & storage & ")\n"
-    content.add "proc " & opaque.hookPrefix &
-      "Destroy(value: pointer) {.used, exportc.} =\n"
-    content.add "  reset(cast[ptr " & storage & "](value)[])\n"
-    content.add "proc " & opaque.hookPrefix &
-      "Copy(dest, source: pointer) {.used, exportc.} =\n"
-    content.add "  cast[ptr " & storage & "](dest)[] = cast[ptr " & storage &
-      "](source)[]\n"
 
   var generic_sources = initHashSet[string]()
   for routine in routines:
@@ -1696,7 +1712,11 @@ proc nativeExportSymbols*(
   let mainSource = cBuildState(nimcacheDir).getOrDefault("mainSource").getStr
   let definitions = cBackendSymbols(nimcacheDir)
   for opaque in nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, exportConfig):
-    for suffix in ["Destroy", "Copy", "Size", "Alignment"]:
+    let suffixes = if opaque.hookPrefix & "RefAbi" in definitions:
+                     @["RefAbi", "Size", "Alignment"]
+                   else:
+                     @["Destroy", "Copy", "Size", "Alignment"]
+    for suffix in suffixes:
       let name = opaque.hookPrefix & suffix
       if name notin definitions:
         fail("missing opaque ownership thunk: " & name)

@@ -22,6 +22,7 @@ type
     ntPointer
     ntRef
     ntUncheckedArray
+    ntVarargs
 
   NativeEnumValue* = object
     name*: string
@@ -86,6 +87,8 @@ type
     record*: seq[NativeRecordPart]
     opaque*: bool
     opaqueRef*: bool
+    opaqueRootRef*: bool ## A producer-owned reference with dynamic RTTI.
+    opaqueAncestors*: seq[string] ## Selected opaque ancestor declarations.
     opaqueHookPrefix*: string
     opaqueSize*, opaqueAlignment*: int64
 
@@ -130,3 +133,12 @@ type
     types*: seq[NativeType]
     hooks*: seq[NativeHook]
     procs*: seq[NativeProc]
+
+# Both generated modules evaluate this expression using their own build flags.
+# Bit 30 distinguishes Nim's 4-byte allocator alignment while preserving the
+# existing ABI value for the default allocator on 32- and 64-bit targets.
+const rootRefAbiExpression* =
+  "((NimMajor * 1000000 + NimMinor * 1000 + NimPatch) * 16" &
+  " + ord(defined(gcAtomicArc)) + 2 * ord(compileOption(\"threads\"))" &
+  " + 4 * ord(defined(nimArcIds)) + 8 * ord(defined(nimArcDebug))" &
+  " + (ord(defined(nimMemAlignTiny)) shl 30))"

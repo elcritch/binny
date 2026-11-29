@@ -198,7 +198,7 @@ proc typeNames(api: NativeApi): Table[string, string] =
   for typ in api.types:
     if typ.isAnonymousGenericType:
       continue
-    elif typ.kind in {ntProc, ntImportedGeneric, ntOpenArray}:
+    elif typ.kind in {ntProc, ntImportedGeneric, ntOpenArray, ntVarargs}:
       continue
     elif typ.kind == ntRange and typ.name in ["Natural", "Positive"]:
       result[typ.nifSymbol] = typ.name
@@ -224,7 +224,7 @@ proc typeNames(api: NativeApi): Table[string, string] =
     for typ in api.types:
       if typ.typeId in result or not (
         typ.isAnonymousGenericType or
-        typ.kind in {ntImportedGeneric, ntOpenArray, ntProc}
+        typ.kind in {ntImportedGeneric, ntOpenArray, ntVarargs, ntProc}
       ):
         continue
       var rendered: string
@@ -240,7 +240,7 @@ proc typeNames(api: NativeApi): Table[string, string] =
           rendered = nimIdentifier(typ.name) & "[" & arguments.join(", ") & "]"
       of ntProc:
         rendered = knownProcTypeExpression(typ.procInfo, result)
-      of ntSequence, ntSet, ntArray, ntOpenArray, ntPointer, ntRef, ntUncheckedArray, ntRange:
+      of ntSequence, ntSet, ntArray, ntOpenArray, ntVarargs, ntPointer, ntRef, ntUncheckedArray, ntRange:
         let element = knownTypeExpression(typ.elementTypeSymbol, result)
         if element.len == 0:
           continue
@@ -251,6 +251,8 @@ proc typeNames(api: NativeApi): Table[string, string] =
           rendered = "set[" & element & "]"
         of ntOpenArray:
           rendered = "openArray[" & element & "]"
+        of ntVarargs:
+          rendered = "varargs[" & element & "]"
         of ntPointer:
           rendered = "ptr " & element
         of ntRef:
@@ -487,7 +489,7 @@ proc generateTuple(
 proc generateTypes(api: NativeApi, names: Table[string, string]): string =
   let types = api.types.filterIt(
       not it.isBuiltinType and not it.imported and
-      it.kind notin {ntImportedGeneric, ntOpenArray, ntProc} and
+      it.kind notin {ntImportedGeneric, ntOpenArray, ntVarargs, ntProc} and
       not it.isAnonymousGenericType
   )
   if types.len == 0:
@@ -496,6 +498,9 @@ proc generateTypes(api: NativeApi, names: Table[string, string]): string =
   # Case discriminants and their selectors need complete enum declarations,
   # even though other fields can refer forward within the same type section.
   for typ in types.filterIt(it.kind == ntEnum) & types.filterIt(it.kind != ntEnum):
+    if typ.opaqueRootRef:
+      result.add "  " & names[typ.nifSymbol] & "* = distinct system.RootRef\n"
+      continue
     if typ.opaqueRef:
       result.add "  " & names[typ.nifSymbol] & "* = ref BinnyOpaquePayload" &
         typ.opaqueHookPrefix & "Storage\n"
@@ -553,9 +558,9 @@ proc generateTypes(api: NativeApi, names: Table[string, string]): string =
       result.add generateTuple(typ.record, names)
       result.add "\n"
       continue
-    of ntOpenArray:
+    of ntOpenArray, ntVarargs:
       raise newException(
-        NativeArtifactError, "open arrays are not standalone type declarations"
+        NativeArtifactError, "open arrays and varargs are not standalone type declarations"
       )
     of ntProc:
       raise newException(
@@ -578,6 +583,33 @@ proc generateTypes(api: NativeApi, names: Table[string, string]): string =
       result.add " of " & nimType(typ.baseTypeSymbol, names)
     result.add "\n"
     result.add generateRecord(typ.record, names, "    ")
+    result.add "\n"
+
+proc generateRootRefConversions(api: NativeApi, names: Table[string, string]): string =
+  for typ in api.types:
+    if not typ.opaqueRootRef:
+      continue
+    let name = names[typ.nifSymbol]
+    let prefix = typ.opaqueHookPrefix
+    result.add "converter " & prefix & "Nil*(value: typeof(nil)): " & name &
+      " {.inline.} = default(" & name & ")\n"
+    let exportsIsNil = api.procs.anyIt(
+      cmpIgnoreStyle(it.name, "isNil") == 0 and it.params.len == 1 and
+      names.getOrDefault(it.params[0].typeSymbol) == name
+    )
+    if not exportsIsNil:
+      result.add "proc isNil*(value: " & name & "): bool {.inline.} = system.RootRef(value).isNil\n"
+    let exportsEquality = api.procs.anyIt(
+      it.name == "==" and it.params.len == 2 and
+      names.getOrDefault(it.params[0].typeSymbol) == name and
+      names.getOrDefault(it.params[1].typeSymbol) == name
+    )
+    if not exportsEquality:
+      result.add "proc `==`*(a, b: " & name & "): bool {.borrow.}\n"
+    for index, ancestor in typ.opaqueAncestors:
+      let base = names[ancestor]
+      result.add "converter " & prefix & "Upcast" & $index & "*(value: " & name &
+        "): " & base & " {.inline.} = " & base & "(system.RootRef(value))\n"
     result.add "\n"
 
 proc generateFieldChecks(
@@ -603,7 +635,7 @@ proc generateFieldChecks(
 
 proc generateStaticChecks(api: NativeApi, names: Table[string, string]): string =
   let types = api.types.filterIt(
-    not it.isBuiltinType and it.kind notin {ntOpenArray, ntProc}
+    not it.isBuiltinType and it.kind notin {ntOpenArray, ntVarargs, ntProc}
   )
   result.add """
 static:
@@ -641,7 +673,7 @@ static:
       result.add "  doAssert alignof(" & typeName & ") == " & $typ.alignment & "\n"
     if typ.kind == ntObject:
       result.add generateFieldChecks(typeName, typ.record, "  ", typ.imported)
-    if typ.opaque:
+    if typ.opaque and not typ.opaqueRootRef:
       let storage =
         if typ.opaqueRef:
           "BinnyOpaquePayload" & typ.opaqueHookPrefix & "Storage"
@@ -655,6 +687,9 @@ static:
     result.add "    {.error: \"Opaque native types require ARC/atomicARC; ORC tracing is not supported.\".}\n"
   result.add "\n"
 
+func hasLengthArgument(nimType: string): bool =
+  nimType.startsWith("openArray[") or nimType.startsWith("varargs[")
+
 proc params(procInfo: NativeProc, names: Table[string, string]): string =
   var parts: seq[string] = @[]
   let hasHiddenLengths = procInfo.params.anyIt(it.hiddenLengthCount > 0)
@@ -663,7 +698,7 @@ proc params(procInfo: NativeProc, names: Table[string, string]): string =
     hasHiddenLengths and
     procInfo.params.anyIt(
       it.hiddenLengthCount > 0 and
-        (it.typeSymbol notin names or not names[it.typeSymbol].startsWith("openArray["))
+        (it.typeSymbol notin names or not hasLengthArgument(names[it.typeSymbol]))
     )
   if needsMangledTypes:
     mangledTypes = mangledParameterTypes(procInfo.cSymbol)
@@ -686,12 +721,11 @@ proc params(procInfo: NativeProc, names: Table[string, string]): string =
         else:
           ""
       let logicalType =
-        if semanticType.startsWith("openArray[") or semanticType.startsWith("varargs["):
+        if hasLengthArgument(semanticType):
           semanticType
         else:
           renderMangledType(mangledTypes[index], names)
-      if not logicalType.startsWith("openArray[") and
-          not logicalType.startsWith("varargs["):
+      if not hasLengthArgument(logicalType):
         raise newException(
           NativeArtifactError,
           "native ABI hidden length is not attached to an open array: " & param.name,
@@ -755,6 +789,7 @@ proc generateNativeModule*(
     result.add " {.strdefine.}"
   result.add " = " & libraryName.escape & "\n\n"
   result.add generateTypes(api, names)
+  result.add generateRootRefConversions(api, names)
   result.add generateStaticChecks(api, names)
   for index, procInfo in api.procs:
     if procInfo.iteratorRoutine:
@@ -784,11 +819,20 @@ proc generateNativeModule*(
     if not typ.opaque:
       continue
     let storage =
-      if typ.opaqueRef:
+      if typ.opaqueRef and not typ.opaqueRootRef:
         "BinnyOpaquePayload" & typ.opaqueHookPrefix & "Storage"
       else:
         names[typ.nifSymbol]
     let prefix = typ.opaqueHookPrefix
+    if typ.opaqueRootRef:
+      result.add "proc " & prefix & "RefAbi(): int {.importc.}\n"
+      result.add "proc " & prefix & "Size(): int {.importc.}\n"
+      result.add "proc " & prefix & "Alignment(): int {.importc.}\n"
+      result.add "doAssert " & prefix & "RefAbi() == " & rootRefAbiExpression &
+        ", \"opaque references require matching producer and consumer Nim and ARC configurations\"\n"
+      result.add "doAssert " & prefix & "Size() == sizeof(" & storage & ")\n"
+      result.add "doAssert " & prefix & "Alignment() == alignof(" & storage & ")\n"
+      continue
     result.add "\nproc " & prefix & "Destroy(value: pointer) {.importc.}\n"
     result.add "proc " & prefix & "Copy(dest, source: pointer) {.importc.}\n"
     result.add "proc " & prefix & "Size(): int {.importc.}\n"

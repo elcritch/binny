@@ -942,7 +942,7 @@ proc mergeLayout(layouts: var Table[string, AbiTypeEntry], layout: AbiTypeEntry)
   if merged.kind in ["genericinstance", "genericinvocation", "genericbody"] and
       layout.kind in
       ["alias", "object", "enum", "distinct", "array", "sequence", "set", "tuple",
-       "openarray", "ref", "pointer", "range", "proc", "uncheckedarray"]:
+       "openarray", "varargs", "ref", "pointer", "range", "proc", "uncheckedarray"]:
     merged.kind = layout.kind
   if merged.size < 0 and layout.size >= 0:
     merged.size = layout.size
@@ -1391,6 +1391,8 @@ proc typeFromLayout(layout: AbiTypeEntry): NativeType =
     result.kind = ntTuple
   of "openarray":
     result.kind = ntOpenArray
+  of "varargs":
+    result.kind = ntVarargs
   of "proc":
     result.kind = ntProc
   of "range":
@@ -1526,7 +1528,7 @@ proc collectStdContainers(
 
 func isMaterializedKind(kind: string): bool =
   kind in
-    ["alias", "object", "enum", "distinct", "array", "sequence", "set", "tuple", "openarray",
+    ["alias", "object", "enum", "distinct", "array", "sequence", "set", "tuple", "openarray", "varargs",
      "proc", "range", "pointer", "ref", "uncheckedarray"]
 
 proc addLayoutDependency(
@@ -1624,7 +1626,7 @@ proc shouldSkipReferencedType(
     return false
   let layout = layouts[symbol]
   let usableUnknownLayout =
-    layout.kind in ["alias", "openarray", "sequence", "set", "uncheckedarray"] or
+    layout.kind in ["alias", "openarray", "varargs", "sequence", "set", "uncheckedarray"] or
     layout.kind in ["pointer", "ref"] and layout.elementTypeSymbol.len > 0 or
     layout.kind == "range" and layout.rangeLow.len > 0 and layout.rangeHigh.len > 0 or
     layout.kind == "proc" and layout.procInfo.nifSymbol.len > 0 or
@@ -1996,7 +1998,7 @@ proc buildNativeApi(
     item.params = semantic.params
     item.returnLowering = if semantic.returnTypeSymbol.len == 0: nlVoid else: nlDirect
     for param in item.params.mitems:
-      if param.typeSymbol in layouts and layouts[param.typeSymbol].kind == "openarray":
+      if param.typeSymbol in layouts and layouts[param.typeSymbol].kind in ["openarray", "varargs"]:
         param.lowering = nlPointer
         param.hiddenLengthCount = 1
       elif param.byVar:
@@ -2260,6 +2262,7 @@ proc buildNativeApi(
     flatten(layout.typeSymbol, 0, visiting)
     result = slots
 
+  var opaqueRefPayloads: Table[string, string]
   for opaque in opaqueExports:
     var found = false
     for typ in result.types.mitems:
@@ -2302,7 +2305,25 @@ proc buildNativeApi(
       if layout.kind notin ["object", "tuple"]:
         fail("opaque exports require a concrete record layout: " & typ.name)
       var visiting: seq[string]
-      layout = resolveOpaqueLayout(layout.typeSymbol, visiting)
+      typ.opaqueRootRef = opaque.rootRef
+      if typ.opaqueRootRef:
+        if not typ.opaqueRef or layout.kind != "object":
+          fail("opaque RootRef has no object payload: " & typ.name)
+        # The producer compiler proved that the real ref inherits RootObj.
+        # Only the reference travels across the ABI. Its RTTI remains in the
+        # producer and contains the destructor and alignment of the actual type.
+        opaqueRefPayloads[layout.typeSymbol] = typ.nifSymbol
+        var ancestor = layout.baseTypeSymbol
+        while ancestor.len > 0:
+          if ancestor notin layouts or ancestor in visiting:
+            fail("unresolved opaque reference ancestor of " & typ.name)
+          visiting.add ancestor
+          let base = layouts[ancestor]
+          ancestor = if base.kind in ["ref", "alias"]: base.elementTypeSymbol
+                     else: base.baseTypeSymbol
+        typ.opaqueAncestors = visiting
+      else:
+        layout = resolveOpaqueLayout(layout.typeSymbol, visiting)
       collectReferencedLayoutDependencies(
         layout,
         layouts,
@@ -2311,8 +2332,8 @@ proc buildNativeApi(
         initTable[string, bool](),
       )
       for hook in description.hooks:
-        if hook.typeSymbol in chain or hook.typeSymbol == layout.typeSymbol or
-            hook.typeSymbol == typ.typeId:
+        if hook.typeSymbol in chain or hook.typeSymbol == typ.typeId or
+            (not typ.opaqueRootRef and hook.typeSymbol == layout.typeSymbol):
           fail(
             "opaque exports cannot override custom/forbidden ownership hooks: " &
               typ.name
@@ -2320,9 +2341,14 @@ proc buildNativeApi(
       typ.opaque = true
       typ.kind = if typ.opaqueRef: ntRefObject else: ntObject
       typ.opaqueHookPrefix = opaque.hookPrefix
-      typ.opaqueSize = layout.size
-      typ.opaqueAlignment = layout.alignment
-      typ.record = opaqueRecord(layout)
+      if typ.opaqueRootRef:
+        typ.opaqueSize = pointerSize
+        typ.opaqueAlignment = pointerAlignment
+        typ.record = @[]
+      else:
+        typ.opaqueSize = layout.size
+        typ.opaqueAlignment = layout.alignment
+        typ.record = opaqueRecord(layout)
       typ.baseTypeSymbol = ""
       typ.elementTypeSymbol = ""
       opaqueTypes[typ.typeId] = true
@@ -2335,6 +2361,13 @@ proc buildNativeApi(
       found = true
     if not found:
       fail("opaque type is absent from native ABI: " & opaque.typeName)
+  for typ in result.types.mitems:
+    if typ.opaqueRootRef:
+      var ancestors: seq[string]
+      for payload in typ.opaqueAncestors:
+        if payload in opaqueRefPayloads:
+          ancestors.add opaqueRefPayloads[payload]
+      typ.opaqueAncestors = ancestors
   # Source aliases can name an already public dependency record. Retain the
   # selected opaque declaration as the canonical representation of that ABI ID,
   # rather than also exposing the original record under a second name.
@@ -2409,7 +2442,7 @@ proc buildNativeApi(
     let isMaterializedSemanticType =
       typ.kind != ntAlias and moduleIdentity in applicationModules and
       (typ.opaque or typ.typeId notin hiddenOpaqueDependencies)
-    if isSignatureType or isMaterializedSemanticType:
+    if typ.opaqueRootRef or isSignatureType or isMaterializedSemanticType:
       if moduleIdentity.len > 0 and moduleIdentity in skipSystemModuleTypeSymbols:
         continue
       collectReferencedType(
@@ -2480,7 +2513,7 @@ proc buildNativeApi(
       layout.size >= 0 or layout.arrayLength >= 0 or
       layout.kind == "array" and layout.indexTypeSymbol.len > 0 and
       layout.elementTypeSymbol.len > 0 or layout.kind in [
-        "alias", "openarray", "sequence", "set", "uncheckedarray"
+        "alias", "openarray", "varargs", "sequence", "set", "uncheckedarray"
       ] or layout.kind in ["object", "tuple"] and layout.record.len > 0 or
       layout.kind in ["pointer", "ref"] and layout.elementTypeSymbol.len > 0 or
       layout.kind == "range" and layout.rangeLow.len > 0 and layout.rangeHigh.len > 0 or
@@ -2522,6 +2555,26 @@ proc buildNativeApi(
     if required:
       publicTypes.add typ
   result.types = publicTypes
+  if opaqueRefPayloads.len > 0:
+    for typ in publicTypes:
+      if typ.opaque or typ.imported:
+        continue
+      # A concrete derived record needs the base payload's physical layout.
+      # A private intermediate reachable only through opaque refs is never
+      # emitted, so only check types retained for the consumer.
+      var ancestor = typ.baseTypeSymbol
+      var seen: seq[string]
+      while ancestor in layouts and ancestor notin seen:
+        if ancestor in opaqueRefPayloads:
+          fail(
+            "concrete type " & typ.name & " inherits from opaque " &
+            symbolBase(opaqueRefPayloads[ancestor]) &
+            ". Select the derived reference in opaqueTypes."
+          )
+        seen.add ancestor
+        let base = layouts[ancestor]
+        ancestor = if base.kind in ["alias", "ref"]: base.elementTypeSymbol
+                   else: base.baseTypeSymbol
   # Anonymous ref objects need the compiler's ``tyRef`` symbol mapped to
   # their payload declaration. Keep named ref objects as the canonical type;
   # mapping their ref symbol to a second declaration would replace that name.
@@ -2587,7 +2640,7 @@ proc readBifNativeApi*(
     bifPath,
     description,
     exportConfig.typeImports,
-    nativeOpaqueExports(nimcacheDir, sourceRoot, sourcePath, exportConfig),
+    compiledOpaqueExports(nimcacheDir, sourceRoot, sourcePath, exportConfig),
     sourceRoot,
   )
   if result.procs.anyIt(it.mayRaise):
