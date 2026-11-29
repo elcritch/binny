@@ -81,6 +81,7 @@ type
     ## Signature for anonymous proc types. These are rendered inline instead
     ## of emitted as standalone declarations.
     procInfo*: NativeProc
+    genericOrigin*: string ## Semantic declaration underlying a configured generic import.
     genericArguments*: seq[string]
     equivalentTypeSymbols*: seq[string]
     enumValues*: seq[NativeEnumValue]

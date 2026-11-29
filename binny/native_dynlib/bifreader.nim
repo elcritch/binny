@@ -1998,6 +1998,7 @@ proc configuredGenericImports(
         name: item.name, nifSymbol: layout.typeSymbol, typeId: layout.typeSymbol,
         kind: ntImportedGeneric, size: layout.size, alignment: layout.alignment,
         imported: true, exported: item.exported, importModule: item.module,
+        genericOrigin: heads[layout.genericTypeSymbol],
         genericArguments: layout.genericArguments,
       )
   for type_id, item in imports_by_head:

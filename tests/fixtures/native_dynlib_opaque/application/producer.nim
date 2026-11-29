@@ -1,5 +1,6 @@
 import ../backend
 import std/tables
+import ./widgets
 
 type
   NativeRenderer* = Renderer[State]
@@ -25,9 +26,6 @@ type
   NativeTableState* = ref object
     entries: OrderedTable[int8, Entries]
     generations: Table[int8, uint64]
-
-  Widget* = ref object of RootObj
-    caption*: string
 
   Control = ref object of Widget
 

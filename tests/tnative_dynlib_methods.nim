@@ -233,6 +233,24 @@ doAssert observed == 95
       doAssert "siwin/window.nim" notin readFile(
         temporary / "consumer-cache" / "consumer.json"
       ).replace('\\', '/')
+      var module_config = config
+      module_config.exportConfig.bindingModules = @[
+        NativeBindingModule(path: "headers/boxes", sources: @["../externaltypes.nim"]),
+        NativeBindingModule(path: "headers/operations", sources: @["producer.nim"]),
+      ]
+      doAssert module_config.writeNativeBindings(bindings)
+      doAssert not module_config.writeNativeBindings(bindings)
+      writeFile(consumer, """
+from headers/boxes import Box
+from headers/operations import boxedSize, boxedWindow, DerivedWindow
+doAssert boxedSize(Box[int](value: 39), Box[string](value: "abc")) == 42
+doAssert boxedWindow(Box[DerivedWindow](value: DerivedWindow(value: 17))) == 17
+""")
+      discard run([
+        compiler, "c", "-r", "--mm:arc", "-d:useMalloc", "--path:" & temporary,
+        "--nimcache:" & temporary / "header-consumer-cache", "--out:" & consumer_binary,
+        consumer,
+      ])
       completed = true
   else:
     echo "Skipping native method test: compiler lacks BIF support"

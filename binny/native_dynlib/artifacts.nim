@@ -588,8 +588,10 @@ proc generateTypes(api: NativeApi, names: Table[string, string]): string =
     result.add generateRecord(typ.record, names, "    ")
     result.add "\n"
 
-proc generateRootRefConversions(api: NativeApi, names: Table[string, string]): string =
-  for typ in api.types:
+proc generateRootRefConversions*(
+    api: NativeApi, names: Table[string, string], types: openArray[NativeType]
+): string =
+  for typ in types:
     if not typ.opaqueRootRef:
       continue
     let name = names[typ.nifSymbol]
@@ -768,7 +770,8 @@ proc bindingImports*(api: NativeApi): seq[string] =
         (if aliases[typ.importModule] != module_name: " as " & aliases[typ.importModule] else: "")
 
 proc generateBindingRuntime*(
-    api: NativeApi, libraryOverride = "", libraryNameStrdefine = false
+    api: NativeApi, libraryOverride = "", libraryNameStrdefine = false,
+    includeRootRefConversions = true,
 ): string =
   let
     names = typeNames(api)
@@ -796,7 +799,8 @@ proc generateBindingRuntime*(
     result.add " {.strdefine.}"
   result.add " = " & libraryName.escape & "\n\n"
   result.add generateTypes(api, names)
-  result.add generateRootRefConversions(api, names)
+  if includeRootRefConversions:
+    result.add generateRootRefConversions(api, names, api.types)
   result.add generateStaticChecks(api, names)
   result.add "proc nativeNimMain() {.cdecl, importc: " & api.initSymbol.escape &
     ", dynlib: nativeLibrary.}\n\n"
