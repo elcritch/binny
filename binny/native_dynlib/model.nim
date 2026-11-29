@@ -109,6 +109,7 @@ type
 
   NativeParam* = object
     name*: string
+    nifSymbol*: string ## Semantic declaration of this parameter, when available.
     typeSymbol*: string
     byVar*: bool
     bySink*: bool ## Transfers ownership; callers copy only when later reads require it.
@@ -134,6 +135,7 @@ type
     discardable*: bool
     mayRaise*: bool
     params*: seq[NativeParam]
+    unresolvedParams*: seq[string] ## Missing compiler declarations for formal references.
 
   NativeHookStatus* = enum
     nhCustom

@@ -597,31 +597,6 @@ func compilerCallConvName(callConv: TCallingConvention): string =
 proc compilerProcInfo(
     context: CompilerTypeContext, symbol: string, typ: PType, node: Cursor
 ): NativeProc =
-  proc parseCompilerParam(declaration: Cursor): NativeParam =
-    let name = declaration.findChildKind(SymbolDef)
-    if not name.cursorIsNil:
-      result.name = symbolBase(name.symName)
-    let typeDesc = declaration.findChildTag("td")
-    if not typeDesc.cursorIsNil:
-      let typeIdNode = typeDesc.findChildKind(SymbolDef)
-      let typeId = if typeIdNode.cursorIsNil: "" else: typeIdNode.symName
-      let modifierKind = typeOrdinal(typeId)
-      if modifierKind in [ord(tyVar), ord(tySink), ord(tyOwned), ord(tyLent)]:
-        result.byVar = modifierKind == ord(tyVar)
-        result.bySink = modifierKind == ord(tySink)
-        let modifier = context.types.getOrDefault(typeId)
-        if modifier == nil or modifier.sonsImpl.len == 0:
-          fail("missing compiler type for native proc parameter: " & result.name)
-        result.typeSymbol = context.compilerTypeSymbol(modifier.sonsImpl[^1])
-      else:
-        result.typeSymbol = typeId
-    else:
-      let typeSymbol = declaration.findChildKind(Symbol)
-      if not typeSymbol.cursorIsNil:
-        result.typeSymbol = typeSymbol.symName
-    if result.typeSymbol.len == 0:
-      fail("native ABI only supports value parameters: " & result.name)
-
   result.name = symbolBase(symbol)
   result.nifSymbol = symbol
   result.callConv = compilerCallConvName(typ.callConvImpl)
@@ -649,7 +624,9 @@ proc compilerProcInfo(
         children
     if not declaration.cursorIsNil and declaration.tagIs("sd") and
         not declaration.findChildTag("param").cursorIsNil:
-      result.params.add parseCompilerParam(declaration)
+      result.params.add parseParam(declaration)
+    elif children.kind == Symbol:
+      result.unresolvedParams.add children.symName
     children.skip
 
 proc compilerSymStub(context: var CompilerTypeContext, symbol: string): PSym =
@@ -814,6 +791,7 @@ proc compilerLayoutKind(kind: TTypeKind): string =
   of tyPtr: "pointer"
   of tyRef: "ref"
   of tyVar: "var"
+  of tyOwned: "owned"
   of tyLent: "lent"
   of tySink: "sink"
   of tySequence: "sequence"
@@ -922,7 +900,7 @@ proc compilerAbiLayout(
           ),
         )
   of tyAlias, tyDistinct, tyGenericBody, tyGenericInvocation, tyOpenArray, tyRange, tySequence,
-      tySet, tyString, tyUncheckedArray, tyVar, tyVarargs, tyLent, tySink:
+      tySet, tyString, tyUncheckedArray, tyVar, tyVarargs, tyOwned, tyLent, tySink:
     # These compiler container/modifier types expose their payload as the
     # final son, matching ``ast.elementType``/``typeBodyImpl``.
     if typ.sonsImpl.len > 0:
@@ -1175,7 +1153,8 @@ proc parsePreferredTypeAlias(
 proc parseParam(declaration: Cursor): NativeParam =
   let name = declaration.findChildKind(SymbolDef)
   if not name.cursorIsNil:
-    result.name = symbolBase(name.symName)
+    result.nifSymbol = name.symName
+    result.name = symbolBase(result.nifSymbol)
   let metadata = declaration.findChildTag("param")
   if metadata.cursorIsNil:
     fail("missing parameter metadata for " & result.name)
@@ -1373,6 +1352,9 @@ proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
   let proc_type = declaration.declarationType
   if descriptor.cursorIsNil and proc_type in layouts:
     let signature = layouts[proc_type].procInfo
+    if signature.unresolvedParams.len > 0:
+      fail("missing parameter declarations for " & abi.nifSymbol & ": " &
+        signature.unresolvedParams.join(", "))
     result.params = signature.params
     result.returnTypeSymbol = signature.returnTypeSymbol
     result.returnByVar = signature.returnByVar
@@ -1440,7 +1422,7 @@ proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
 proc unwrapSignatureTypes(procInfo: var NativeProc, layouts: Table[string, AbiTypeEntry]) =
   for param in procInfo.params.mitems:
     let modifierKind = typeOrdinal(param.typeSymbol)
-    if modifierKind in [ord(tyVar), ord(tySink)]:
+    if modifierKind in [ord(tyVar), ord(tySink), ord(tyOwned), ord(tyLent)]:
       if param.typeSymbol notin layouts or layouts[param.typeSymbol].elementTypeSymbol.len == 0:
         fail("native ABI parameter modifier has no payload: " & param.typeSymbol)
       param.byVar = modifierKind == ord(tyVar)
@@ -1952,6 +1934,21 @@ proc findSemanticDeclaration(modules: var seq[bif.BifModule], symbol: string): C
     let declaration = bif.findDeclaration(module, symbol, "sd")
     if not declaration.cursorIsNil:
       return declaration
+
+proc readSharedProcDefaults(routine: var NativeProc, modules: var seq[bif.BifModule],
+    defaults: NativeDefaultContext, layouts: Table[string, AbiTypeEntry]) =
+  for param in routine.params.mitems:
+    let declaration = findSemanticDeclaration(modules, param.nifSymbol)
+    if not declaration.cursorIsNil:
+      var fields = declaration.childCursor()
+      while fields.hasMore:
+        if fields.kind == Symbol and fields.symName == routine.nifSymbol:
+          fields.skip
+          readParamDefault(fields, layouts, param)
+          if param.defaultValue.len == 0:
+            param.defaultExpr = readDefaultExpr(fields, defaults, layouts)
+          break
+        fields.skip
 
 proc readModuleSource*(path: string): string
 
@@ -2723,6 +2720,8 @@ proc buildNativeApi(
     if declaration.cursorIsNil:
       fail("semantic declaration not found for " & nifSymbol)
     var routine = parseNativeProc(declaration, item, layouts, addr defaults)
+    if declaration.findChildTag("td").cursorIsNil:
+      readSharedProcDefaults(routine, modules, defaults, layouts)
     routine.returnTypeSymbol = item.resolvedReturnTypeSymbol
     routine.returnByVar = typeOrdinal(routine.returnTypeSymbol) == ord(tyVar)
     routine.returnByLent = typeOrdinal(routine.returnTypeSymbol) == ord(tyLent)

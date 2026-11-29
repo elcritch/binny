@@ -190,7 +190,9 @@ var plainValue = 5
 doAssert selectedMode(plainValue) == 8
 doAssert plainValue == 5
 doAssert selectedGeneric(4) == 9
-doAssert weightedTotal(4, 7, 2) == 30
+var weight = 7
+doAssert weightedTotal(4, weight) == 30
+doAssert weight == 8
 doAssert other.copy(2) == 102
 let image: Image = newImage(4, 5)
 image.data[0] = 9

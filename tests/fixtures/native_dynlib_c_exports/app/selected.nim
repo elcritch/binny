@@ -26,8 +26,9 @@ proc selectedGeneric*[T](value: T): int =
 proc selectedGeneric*[T](first, second: T): int =
   int(first) + int(second)
 
-proc weightedTotal*[T](value: T, weight, offset: int): int =
-  int(value) * weight + offset
+proc weightedTotal*[T](value: T, weight: var int, offset = 2): int =
+  result = int(value) * weight + offset
+  inc weight
 
 discard selectedGeneric[int](1)
 discard selectedGeneric[int](1, 2)
