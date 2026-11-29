@@ -16,6 +16,15 @@ block typed_exception:
   doAssert caught
   doAssert maybeText(false) == "text ok"
 
+block raising_imported_default:
+  var caught = false
+  try:
+    failAfter()
+  except ValueError as error:
+    caught = true
+    doAssert error.msg == "250 42"
+  doAssert caught
+
 block managed_result_failure:
   doAssertRaises ValueError:
     discard maybeText(true)

@@ -4,7 +4,7 @@
 ## C artifacts, keeps the selected routines live across whole-program dead-code
 ## elimination, and promotes their Mach-O or ELF symbols after archiving.
 
-import std/[algorithm, cmdline, json, os, osproc, sets, streams, strutils, tables, tempfiles]
+import std/[algorithm, cmdline, json, options, os, osproc, sets, streams, strutils, tables, tempfiles]
 import nif/[bif, nifcore, nifcoreparse, nifqueries]
 import cachepaths
 import exportconfig
@@ -53,13 +53,15 @@ type
 
   NativeOpaqueExport* = object
     sourcePath*, typeName*, nifSymbol*, hookPrefix*: string
-    rootRef*: bool
+    rootRef*, finalRef*: bool
     subclassable*: bool
 
   CDefinition = object
     nifSymbol: string
     cSymbol: string
     flags: string
+
+  ParameterMatcher = proc(symbol: string, types: seq[string]): bool
 
 const
   routineKinds = ["proc", "func", "method", "converter", "iterator"]
@@ -270,7 +272,7 @@ proc compilerRelativeSourcePath(
   elif candidates.len > 0:
     result = candidates[0]
 
-proc readModuleSource(module: var BifModule): string =
+proc readModuleSource*(module: var BifModule): string =
   var cursor = module.buf.beginRead()
   let sourceNode = cursor.findDescendantTag("modulesrc")
   let source = sourceNode.findChildKind(StrLit)
@@ -543,6 +545,8 @@ proc applyExportConfig(
     sourceRoot: string,
     compilerPaths: openArray[string],
     exportConfig: NativeExportConfig,
+    matchesParameters: ParameterMatcher,
+    matchedExclusions: var seq[bool],
     resolvedGenerics = true,
 ): seq[NativeExportSymbol] =
   exportConfig.validateNativeExportConfig()
@@ -550,7 +554,6 @@ proc applyExportConfig(
     return @symbols
 
   var includedMatches = newSeq[bool](exportConfig.includeProcs.len)
-  var matched = newSeq[bool](exportConfig.excludeProcs.len)
   # Resolving filesystem paths inside the selector loop makes large APIs
   # quadratic in selectors and compiler import roots. Cache once per module.
   var sourcePaths: Table[string, seq[string]]
@@ -568,7 +571,9 @@ proc applyExportConfig(
           (selector.typeArgs.len == 0 or
           selector.typeArgs == symbol.genericArgumentSelectors or
           selector.typeArgs == symbol.genericCompilerArgumentSelectors or
-          not resolvedGenerics and symbol.genericOrigin.len > 0):
+          not resolvedGenerics and symbol.genericOrigin.len > 0) and
+          (selector.paramTypes.isNone or
+           matchesParameters(symbol.nifSymbol, selector.paramTypes.get)):
         includedMatches[index] = true
         included = true
     var excluded = false
@@ -576,22 +581,30 @@ proc applyExportConfig(
       if selector.matchesNativeSourcePaths(candidates, name) and
           (selector.typeArgs.len == 0 or resolvedGenerics and
           (selector.typeArgs == symbol.genericArgumentSelectors or
-           selector.typeArgs == symbol.genericCompilerArgumentSelectors)):
-        matched[index] = true
+           selector.typeArgs == symbol.genericCompilerArgumentSelectors)) and
+          (selector.paramTypes.isNone or
+           matchesParameters(symbol.nifSymbol, selector.paramTypes.get)):
+        matchedExclusions[index] = true
         excluded = true
     if included and not excluded:
       result.add symbol
 
   if exportConfig.requireMatches and resolvedGenerics:
+    proc describe(selector: NativeProcSelector): string =
+      let source = if selector.source.len == 0: "*" else: selector.source
+      result = source & ":" & selector.name
+      if selector.typeArgs.len > 0:
+        result.add "[" & selector.typeArgs.join(", ") & "]"
+      if selector.paramTypes.isSome:
+        result.add "(" & selector.paramTypes.get.join(", ") & ")"
+
     var missing: seq[string]
     for index, selector in exportConfig.includeProcs:
       if not includedMatches[index]:
-        let source = if selector.source.len == 0: "*" else: selector.source
-        missing.add "include " & source & ":" & selector.name
+        missing.add "include " & selector.describe
     for index, selector in exportConfig.excludeProcs:
-      if not matched[index]:
-        let source = if selector.source.len == 0: "*" else: selector.source
-        missing.add "exclude " & source & ":" & selector.name
+      if not matchedExclusions[index]:
+        missing.add "exclude " & selector.describe
     if missing.len > 0:
       fail(
         "native export selectors matched no public procedures:\n  " &
@@ -667,6 +680,30 @@ proc publicRoutineSymbols*(
   paths.sort()
 
   var evidence: GenericEvidence
+  proc loadEvidence() =
+    if evidence.sources.len == 0:
+      for path in paths:
+        var module = bif.load(path)
+        evidence.addModule(module, bifModuleSuffix(path), module.readModuleSource())
+
+  type TypeSpelling = tuple[relative, package: string]
+  var source_spellings: Table[string, TypeSpelling]
+  proc selectorSpelling(expression: string, sources: openArray[string]): TypeSpelling =
+    result.relative = expression.replace("`", "")
+    result.package = result.relative
+    for source in sources:
+      if source notin source_spellings:
+        source_spellings[source] = (
+          relativePath(normalizedAbsolutePath(source), root).replace('\\', '/'),
+          compilerRelativeSourcePath(source, sourceRoot, compilerPaths),
+        )
+    for identity, source in evidence.sources:
+      if source in sources:
+        let prefix = "binnyGenericModule_" & identity & "."
+        let spelling = source_spellings[source]
+        result.relative = result.relative.replace(prefix, spelling.relative & ":")
+        result.package = result.package.replace(prefix, spelling.package & ":")
+
   var instances: seq[tuple[symbol: string, origin: string, declaration: Cursor]]
   var generic_origins: Table[string, string]
   var generic_may_raise: Table[string, bool]
@@ -736,8 +773,10 @@ proc publicRoutineSymbols*(
           result[^1].expansionLine = int(expansion.line)
           result[^1].expansionColumn = int(expansion.col)
   var generic_instances: seq[NativeExportSymbol]
+  var concrete_declarations: Table[string, Cursor]
   for instance in instances:
     if instance.origin in generic_origins:
+      concrete_declarations[instance.symbol] = instance.declaration
       let position = instance.declaration.rawLineInfo
       generic_instances.add NativeExportSymbol(
         sourcePath: generic_origins[instance.origin], nifSymbol: instance.symbol,
@@ -750,19 +789,44 @@ proc publicRoutineSymbols*(
         sourceColumn: int(position.col),
         iteratorRoutine: not instance.declaration.findChildTag("iterator").cursorIsNil,
       )
+
+  var parameter_spellings: Table[string, Option[seq[TypeSpelling]]]
+  proc matchesParameters(symbol: string, types: seq[string]): bool =
+    if symbol notin parameter_spellings:
+      loadEvidence()
+      let declaration =
+        if symbol in concrete_declarations: concrete_declarations[symbol]
+        else: evidence.originDeclaration(symbol)
+      var spellings: seq[TypeSpelling]
+      try:
+        var sources: seq[string]
+        let parameters = evidence.overloadParameterTypes(declaration, sources)
+        for parameter in parameters:
+          spellings.add selectorSpelling(parameter, sources)
+        parameter_spellings[symbol] = some(spellings)
+      except GenericExportError:
+        # An unsupported signature cannot satisfy an exact parameter filter.
+        parameter_spellings[symbol] = none(seq[TypeSpelling])
+    let spellings = parameter_spellings[symbol]
+    if spellings.isNone or spellings.get.len != types.len:
+      return false
+    for index, spelling in spellings.get:
+      if types[index] notin [spelling.relative, spelling.package]:
+        return false
+    result = true
+
+  var matched_exclusions = newSeq[bool](exportConfig.excludeProcs.len)
   if generic_instances.len > 0:
-    # Determine selected origins before resolving types from dependency BIFs.
+    # Retain matches for exclusions that already removed a concrete instance.
     let selected = applyExportConfig(
-      result & generic_instances, sourceRoot, compilerPaths, exportConfig,
-      resolvedGenerics = false,
+      result & generic_instances, sourceRoot, compilerPaths, exportConfig, matchesParameters,
+      matched_exclusions, resolvedGenerics = false,
     )
     var selected_ids = initHashSet[string]()
     for routine in selected:
       if routine.genericOrigin.len > 0: selected_ids.incl routine.nifSymbol
     if selected_ids.len > 0:
-      for path in paths:
-        var module = bif.load(path)
-        evidence.addModule(module, bifModuleSuffix(path), module.readModuleSource())
+      loadEvidence()
       var seen = initHashSet[string]()
       for instance in instances:
         if instance.symbol notin selected_ids: continue
@@ -774,18 +838,9 @@ proc publicRoutineSymbols*(
         routine.genericSignature = routine.nifSymbol.semanticName &
           evidence.signatureKey(instance.declaration)
         for argument in routine.genericArguments:
-          var
-            selector = argument.replace("`", "")
-            compilerSelector = selector
-          for identity, source in evidence.sources:
-            selector = selector.replace("binnyGenericModule_" & identity & ".",
-              relativePath(normalizedAbsolutePath(source), root).replace('\\', '/') & ":")
-            compilerSelector = compilerSelector.replace(
-              "binnyGenericModule_" & identity & ".",
-              compilerRelativeSourcePath(source, sourceRoot, compilerPaths) & ":",
-            )
-          routine.genericArgumentSelectors.add selector
-          routine.genericCompilerArgumentSelectors.add compilerSelector
+          let spelling = selectorSpelling(argument, routine.genericSources)
+          routine.genericArgumentSelectors.add spelling.relative
+          routine.genericCompilerArgumentSelectors.add spelling.package
         let key = routine.genericOrigin & "\x1f" & routine.genericArguments.join("\x1f")
         if key notin seen:
           seen.incl key
@@ -801,14 +856,13 @@ proc publicRoutineSymbols*(
   var locationCounts = initCountTable[RoutineLocation]()
   for routine in result:
     if routine.genericOrigin.len == 0: locationCounts.inc routine.location
-  result = applyExportConfig(result, sourceRoot, compilerPaths, exportConfig)
+  result = applyExportConfig(
+    result, sourceRoot, compilerPaths, exportConfig, matchesParameters, matched_exclusions
+  )
   result.rejectForbiddenExceptions(sourceRoot, exportConfig)
   for routine in result.mitems:
     if routine.genericOrigin.len == 0 and locationCounts[routine.location] > 1:
-      if evidence.sources.len == 0:
-        for path in paths:
-          var module = bif.load(path)
-          evidence.addModule(module, bifModuleSuffix(path), module.readModuleSource())
+      loadEvidence()
       routine.matchParameterTypes = true
       routine.overloadParameters = evidence.overloadParameterTypes(
         evidence.originDeclaration(routine.nifSymbol), routine.genericSources)
@@ -1168,6 +1222,7 @@ proc compiledOpaqueExports*(
     let definitions = cBackendSymbols(nimcacheDir)
     for opaque in result.mitems:
       opaque.rootRef = opaque.hookPrefix & "RefAbi" in definitions
+      opaque.finalRef = opaque.hookPrefix & "HandleAbi" in definitions
       if opaque.subclassable and opaque.rootRef and opaque.hookPrefix & "VTableOffset" notin definitions:
         fail("rebuild the producer with subclassable enabled for " & opaque.typeName)
 
@@ -1487,10 +1542,8 @@ proc binnyIteratorFactory(
       content.add "\nwhen not (" & qualified & " is system.RootRef):\n"
       content.add "  {.error: " & ("subclassable native type must be a RootRef: " &
         opaque.typeName).nimStringLiteral & ".}\n"
-    # Only RootObj descendants have a producer RTTI destructor and alignment.
-    # Other opaque ref/value records keep the existing payload-copy ABI.
+    content.add "\ntype " & storage & " = " & qualified & "\n"
     content.add "\nwhen " & qualified & " is system.RootRef:\n"
-    content.add "  type " & storage & " = " & qualified & "\n"
     content.add "  proc " & opaque.hookPrefix &
       "RefAbi(): int {.used, exportc.} = " & rootRefAbiExpression & "\n"
     if opaque.subclassable:
@@ -1507,10 +1560,17 @@ proc binnyIteratorFactory(
     elif hasSharedRefs:
       content.add "  proc " & opaque.hookPrefix &
         "IsInstance(value: system.RootRef): bool {.used, exportc.} = value of " & qualified & "\n"
+    content.add "elif " & qualified & " is ref:\n"
+    content.add "  proc " & opaque.hookPrefix &
+      "HandleAbi(): int {.used, exportc.} = " & rootRefAbiExpression & "\n"
+    content.add "  proc " & opaque.hookPrefix &
+      "DestroyHandle(value: pointer) {.used, exportc.} =\n"
+    content.add "    cast[ptr " & storage & "](value)[] = nil\n"
+    content.add "  proc " & opaque.hookPrefix &
+      "CopyHandle(dest, source: pointer) {.used, exportc.} =\n"
+    content.add "    cast[ptr " & storage & "](dest)[] = cast[ptr " & storage &
+      "](source)[]\n"
     content.add "else:\n"
-    content.add "  when " & qualified & " is ref:\n"
-    content.add "    type " & storage & " = typeof(default(" & qualified & ")[])\n"
-    content.add "  else:\n    type " & storage & " = " & qualified & "\n"
     content.add "  proc " & opaque.hookPrefix &
       "Destroy(value: pointer) {.used, exportc.} =\n"
     content.add "    reset(cast[ptr " & storage & "](value)[])\n"
@@ -1844,6 +1904,8 @@ proc nativeExportSymbols*(
                      @["RefAbi", "Size", "Alignment", "IsInstance"]
                    elif opaque.hookPrefix & "RefAbi" in definitions:
                      @["RefAbi", "Size", "Alignment"]
+                   elif opaque.hookPrefix & "HandleAbi" in definitions:
+                     @["HandleAbi", "DestroyHandle", "CopyHandle", "Size", "Alignment"]
                    else:
                      @["Destroy", "Copy", "Size", "Alignment"]
     for suffix in suffixes:

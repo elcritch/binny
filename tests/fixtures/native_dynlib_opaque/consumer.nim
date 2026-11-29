@@ -6,6 +6,11 @@ static:
   doAssert not compiles(default(NativeState).graphics)
   doAssert not compiles(default(NativeTarget).width)
   doAssert not compiles(default(NativeTableState).entries)
+  doAssert not declared(DrawingState)
+  doAssert not compiles(block:
+    var original, other: NativeDrawingState
+    original[] = other[]
+  )
   doAssert not declared(Control)
   doAssert not compiles(default(Widget).caption)
   doAssert not compiles(buttonLeaseLabel(default(Widget)))
@@ -57,6 +62,24 @@ proc exercise() =
   doAssert keys == @[1'i8]
 
 exercise()
+
+var retainedState: NativeDrawingState
+
+proc retainDrawingState(state: NativeDrawingState) =
+  retainedState = state
+
+block variantRef:
+  let before = releasedCount()
+  withDrawingState(retainDrawingState)
+  doAssert not retainedState.isNil
+  block:
+    let alias = retainedState
+    doAssert alias == retainedState
+    retainedState = nil
+    doAssert retainedState.isNil
+    doAssert drawingStateLabel(alias) == "lease"
+    doAssert releasedCount() == before
+  doAssert releasedCount() == before + 1
 
 block inheritedRef:
   let before = releasedCount()

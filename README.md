@@ -141,7 +141,8 @@ The keys name output modules relative to the generated binding. The source paths
 are relative to the producer's source root. Import each source module in the
 producer. Binny reads its public interface, including re-exports, and projects
 the selected ABI types and routines onto that path. Importing both headers uses
-one library initialization and the same type and overload declarations.
+one library initialization and the same type and overload declarations. Each
+module re-exports the shared `nativeLibrary` loader setting.
 Staging the library also generates these modules. Distribute the generated
 directory tree alongside the library.
 
@@ -165,10 +166,42 @@ module. The producer must also have any names used in the `shared` block in
 scope. Calls from a generated template use the same dynamic library as ordinary
 bound routines.
 
-Bindings carry over supported defaults from procedure signatures, including
-string and signed-integer literals, booleans, and enum members. Defaults that
-call producer routines still require an explicit API when consumers need to
-automatically supply the argument.
+A DSL can use `registerNativeNim(symbol, body)` when it expands a declaration
+to associate client code with that symbol. A facade already listed as a source
+in `bindingModules` can select those declarations directly. Binny resolves
+the destination from the facade and emits the selected symbols in order.
+
+```nim
+import binny/native_dynlib/declarations
+import ./contracts
+
+nativeNim:
+  project:
+    contracts.WidgetEvents
+```
+
+### Carry over default arguments
+
+Generated procedures and iterators preserve portable defaults such as numbers,
+strings, `nil`, empty arrays, and enum members and sets. Defaults can call a
+selected non-raising native procedure. Binny binds that call to the exact
+producer overload, including across generated modules.
+
+Use `defaultImports` when a default refers to a public constant or function in
+a module your consumer can compile. `source` selects the original declaration
+using the same source paths as `includeProcs`. `module` is the import path
+available to the consumer. The binding imports only modules needed by its
+generated defaults.
+
+```json
+{
+  "defaultImports": [
+    {"name": "initDuration", "source": "$pkg/times.nim", "module": "std/times"}
+  ]
+}
+```
+
+Consumers pass arguments explicitly when Binny cannot reconstruct the default.
 
 ### Propagate exceptions
 
@@ -232,11 +265,12 @@ producer. Private storage preserves scalar and managed-field calling conventions
 and producer size and alignment checks run when the consumer module initializes.
 
 Opaque exports currently require the normal C backend, matching ARC/atomicARC
-producer and consumer builds, and `-d:useMalloc`. For values and refs to final
-records, use plain objects with ordinary fields and compiler-generated ownership
-hooks. Variant layouts, packing, unions and closure fields require a different
-representation for these records. Inherited refs retain the producer's full
-object and use its runtime type information for destruction.
+producer and consumer builds, and `-d:useMalloc`. Opaque values require plain
+objects with ordinary fields and compiler-generated ownership hooks. Opaque refs
+to final records are handles managed by the producer. The record can contain
+variant fields and custom ownership hooks, and the client can retain and release
+the handle without accessing the record. Inherited refs use producer runtime
+type information for destruction.
 Selectors must resolve to exactly one public type, cannot overlap `typeImports`,
 and may use source globs to disambiguate dependencies. Generate bindings for
 each producer platform/backend: private storage is not a cross-platform binary ABI.

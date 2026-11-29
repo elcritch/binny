@@ -55,7 +55,7 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     doAssert "proc doubleValue*(value: int): int {.importc:" in generated
     doAssert "proc externalDouble*" in generated
     doAssert "proc identityValue*" in generated
-    doAssert "import portable/types" in generated
+    doAssert "portable/types\n" in generated
     if backend == "c":
       doAssert "iterator valuesThenFail*" in generated
 

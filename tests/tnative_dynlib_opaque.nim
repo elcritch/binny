@@ -97,8 +97,26 @@ button = nil
 doAssert button.isNil and button == default(Button)
 doAssert not widgets.isNil(owner)
 doAssert widgetCaption(owner) == "Run"
+doAssert widgetCaption() == ""
 """)
     discard run(base & @["-r", consumer])
+    let selective = temporary / "selective_consumer.nim"
+    writeFile(selective, """
+from headers/buttons import
+  widgetCaption, missingStates, explicitNilChoice, ambiguousNilChoice, ordinaryNilChoice
+
+doAssert widgetCaption() == ""
+doAssert widgetCaption(nil) == ""
+doAssert missingStates()
+doAssert missingStates(nil)
+doAssert missingStates(nil, nil)
+doAssert missingStates(widget = nil)
+doAssert explicitNilChoice() == 1
+doAssert explicitNilChoice(nil) == 2
+static: doAssert not compiles(ambiguousNilChoice(nil))
+doAssert ordinaryNilChoice(nil) == 2
+""")
+    discard run(base & @["-r", selective])
   block:
     var mixed = config
     mixed.opaqueTypes = mixed.opaqueTypes.filterIt(it.name != "Button")

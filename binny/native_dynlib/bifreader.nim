@@ -1,4 +1,4 @@
-import std/[algorithm, os, sequtils, strutils, tables]
+import std/[algorithm, math, os, sequtils, strutils, tables]
 import ./nif/[bif, nifcoreparse, nifqueries]
 import exportconfig
 import genericexports
@@ -69,6 +69,12 @@ type
     kind: string
     elementSymbol: string
     layoutSymbol: string
+
+  NativeDefaultContext = object
+    imports: Table[string, string]
+    routines: Table[string, bool]
+    enums: Table[string, string]
+    systemModule: string
 
 proc fail(message: string) {.noinline, noreturn.} =
   raise newException(NativeBifError, message)
@@ -304,6 +310,7 @@ type CompilerTypeContext = object
   rangeLengths: Table[string, int64]
   rangeBounds: Table[string, tuple[low, high: string]]
   procTypes: Table[string, NativeProc]
+  parameterDeclarations: ptr Table[string, Cursor]
 
 proc initCompilerTypeContext(): CompilerTypeContext =
   result.types = initTable[string, PType]()
@@ -590,31 +597,6 @@ func compilerCallConvName(callConv: TCallingConvention): string =
 proc compilerProcInfo(
     context: CompilerTypeContext, symbol: string, typ: PType, node: Cursor
 ): NativeProc =
-  proc parseCompilerParam(declaration: Cursor): NativeParam =
-    let name = declaration.findChildKind(SymbolDef)
-    if not name.cursorIsNil:
-      result.name = symbolBase(name.symName)
-    let typeDesc = declaration.findChildTag("td")
-    if not typeDesc.cursorIsNil:
-      let typeIdNode = typeDesc.findChildKind(SymbolDef)
-      let typeId = if typeIdNode.cursorIsNil: "" else: typeIdNode.symName
-      let modifierKind = typeOrdinal(typeId)
-      if modifierKind in [ord(tyVar), ord(tySink), ord(tyOwned), ord(tyLent)]:
-        result.byVar = modifierKind == ord(tyVar)
-        result.bySink = modifierKind == ord(tySink)
-        let modifier = context.types.getOrDefault(typeId)
-        if modifier == nil or modifier.sonsImpl.len == 0:
-          fail("missing compiler type for native proc parameter: " & result.name)
-        result.typeSymbol = context.compilerTypeSymbol(modifier.sonsImpl[^1])
-      else:
-        result.typeSymbol = typeId
-    else:
-      let typeSymbol = declaration.findChildKind(Symbol)
-      if not typeSymbol.cursorIsNil:
-        result.typeSymbol = typeSymbol.symName
-    if result.typeSymbol.len == 0:
-      fail("native ABI only supports value parameters: " & result.name)
-
   result.name = symbolBase(symbol)
   result.nifSymbol = symbol
   result.callConv = compilerCallConvName(typ.callConvImpl)
@@ -629,15 +611,22 @@ proc compilerProcInfo(
     result.returnLowering =
       if result.returnTypeSymbol.len == 0: nlVoid else: nlDirect
 
-  # A proc type's formal parameters are the direct ``sd`` children of its
-  # ``formalparams`` node. Nested compiler type definitions can contain their
-  # own ``sd`` nodes, but those are unrelated declarations and must not be
-  # treated as parameters of this proc type.
+  # Formal parameters can be symbol references when the compiler has already
+  # serialized their declarations, for example in the effect list.
   var children = node.childCursor()
+  children.skip # Expression flags.
+  children.skip # Result type.
   while children.hasMore:
-    if children.kind == TagLit and children.tagName == "sd" and
-        not children.findChildTag("param").cursorIsNil:
-      result.params.add parseCompilerParam(children)
+    let declaration =
+      if children.kind == Symbol and context.parameterDeclarations != nil:
+        context.parameterDeclarations[].getOrDefault(children.symName)
+      else:
+        children
+    if not declaration.cursorIsNil and declaration.tagIs("sd") and
+        not declaration.findChildTag("param").cursorIsNil:
+      result.params.add parseParam(declaration)
+    elif children.kind == Symbol:
+      result.unresolvedParams.add children.symName
     children.skip
 
 proc compilerSymStub(context: var CompilerTypeContext, symbol: string): PSym =
@@ -802,6 +791,7 @@ proc compilerLayoutKind(kind: TTypeKind): string =
   of tyPtr: "pointer"
   of tyRef: "ref"
   of tyVar: "var"
+  of tyOwned: "owned"
   of tyLent: "lent"
   of tySink: "sink"
   of tySequence: "sequence"
@@ -910,7 +900,7 @@ proc compilerAbiLayout(
           ),
         )
   of tyAlias, tyDistinct, tyGenericBody, tyGenericInvocation, tyOpenArray, tyRange, tySequence,
-      tySet, tyString, tyUncheckedArray, tyVar, tyVarargs, tyLent, tySink:
+      tySet, tyString, tyUncheckedArray, tyVar, tyVarargs, tyOwned, tyLent, tySink:
     # These compiler container/modifier types expose their payload as the
     # final son, matching ``ast.elementType``/``typeBodyImpl``.
     if typ.sonsImpl.len > 0:
@@ -918,17 +908,15 @@ proc compilerAbiLayout(
   else:
     discard
 
-proc compilerBifLayout(node: Cursor): AbiTypeEntry =
+proc bifLayout(node: Cursor, parameters: ptr Table[string, Cursor] = nil): AbiTypeEntry =
   if node.kind != TagLit or node.tagName != "td":
     return
   var context = initCompilerTypeContext()
+  context.parameterDeclarations = parameters
   var typeNode = node
   let typ = context.loadCompilerTypeDef(typeNode)
   if typ != nil:
     result = context.compilerAbiLayout(node.findChildKind(SymbolDef).symName, typ)
-
-proc bifLayout(node: Cursor): AbiTypeEntry =
-  compilerBifLayout(node)
 
 proc mergeLayout(layouts: var Table[string, AbiTypeEntry], layout: AbiTypeEntry) =
   if layout.typeSymbol.len == 0 or layout.kind.len == 0:
@@ -977,15 +965,16 @@ proc mergeLayout(layouts: var Table[string, AbiTypeEntry], layout: AbiTypeEntry)
   merged.union = merged.union or layout.union
   layouts[layout.typeSymbol] = merged
 
-proc collectBifLayouts(node: Cursor, layouts: var Table[string, AbiTypeEntry]) =
+proc collectBifLayouts(node: Cursor, layouts: var Table[string, AbiTypeEntry],
+    parameters: ptr Table[string, Cursor]) =
   if node.kind != TagLit:
     return
   if node.tagName == "td":
-    layouts.mergeLayout(bifLayout(node))
+    layouts.mergeLayout(bifLayout(node, parameters))
   var children = node.childCursor()
   while children.hasMore:
     if children.kind == TagLit:
-      collectBifLayouts(children, layouts)
+      collectBifLayouts(children, layouts, parameters)
     children.skip
 
 proc resolveRecordSelectors(
@@ -1027,16 +1016,15 @@ proc finalizeLayouts(layouts: var Table[string, AbiTypeEntry]) =
         part.field.size = fieldType.size
         part.field.alignment = fieldType.alignment
 
-proc hasDescendantIdent(node: Cursor, name: string): bool =
-  if node.kind != TagLit:
-    return false
-  var children = node.childCursor()
-  while children.hasMore:
-    if children.kind == Ident and children.strVal == name:
-      return true
-    if children.kind == TagLit and children.hasDescendantIdent(name):
-      return true
-    children.skip
+proc isDiscardable(declaration: Cursor): bool =
+  var fields = declaration.childCursor()
+  # The symbol flags follow its name, visibility, kind, and magic.
+  for _ in 0..<4:
+    if not fields.hasMore:
+      return
+    fields.skip
+  # The compiler encodes sfDiscardable as d2 in this flag string.
+  result = fields.hasMore and fields.kind == Ident and "d2" in fields.strVal
 
 proc parseNativeType(
     declaration: Cursor, nifSymbol: string, typ: var NativeType
@@ -1165,7 +1153,8 @@ proc parsePreferredTypeAlias(
 proc parseParam(declaration: Cursor): NativeParam =
   let name = declaration.findChildKind(SymbolDef)
   if not name.cursorIsNil:
-    result.name = symbolBase(name.symName)
+    result.nifSymbol = name.symName
+    result.name = symbolBase(result.nifSymbol)
   let metadata = declaration.findChildTag("param")
   if metadata.cursorIsNil:
     fail("missing parameter metadata for " & result.name)
@@ -1216,6 +1205,123 @@ proc readParamDefault(
     if not literal.cursorIsNil:
       param.defaultValue = $literal.intVal
 
+proc readDefaultExpr(
+    value: Cursor, context: NativeDefaultContext, layouts: Table[string, AbiTypeEntry]
+): NativeDefault =
+  if not value.hasMore:
+    return
+  if value.kind == Symbol:
+    let symbol = value.symName
+    let name = symbolBase(symbol)
+    if symbolModule(symbol) == context.systemModule and name in ["true", "false"]:
+      return NativeDefault(kind: ndLiteral, value: name)
+    if symbol in context.enums:
+      return NativeDefault(kind: ndEnum, value: name, typeSymbol: context.enums[symbol])
+    if symbol in context.imports:
+      return NativeDefault(kind: ndImport, value: name, importModule: context.imports[symbol])
+    return
+  if value.kind != TagLit:
+    return
+
+  var parts = value.childCursor()
+  if not parts.hasMore:
+    return
+  parts.skip # Expression flags.
+  if not parts.hasMore:
+    return
+  let typeSymbol =
+    if parts.kind == Symbol: parts.symName
+    elif parts.tagIs("td"): parts.findChildKind(SymbolDef).symName
+    else: ""
+  parts.skip
+
+  case value.tagName
+  of "nil":
+    result = NativeDefault(kind: ndLiteral, value: "nil")
+  of "strlit":
+    if parts.hasMore and parts.kind == StrLit:
+      let literal = NativeDefault(kind: ndLiteral, value: parts.strVal.escape)
+      if typeOrdinal(typeSymbol) == ord(tyCString):
+        result = NativeDefault(kind: ndCast, typeSymbol: typeSymbol, children: @[literal])
+      else:
+        result = literal
+  of "intlit", "int8lit", "int16lit", "int32lit", "int64lit",
+      "uintlit", "uint8lit", "uint16lit", "uint32lit", "uint64lit", "charlit",
+      "floatlit", "float32lit", "float64lit":
+    if not parts.hasMore or typeSymbol.len == 0:
+      return
+    var literal: string
+    case parts.kind
+    of IntLit:
+      if typeOrdinal(typeSymbol) == ord(tyEnum):
+        for member in layouts.getOrDefault(typeSymbol).enumValues:
+          if member.ordinal == parts.intVal:
+            return NativeDefault(kind: ndEnum, value: member.name, typeSymbol: typeSymbol)
+        return
+      literal = $parts.intVal
+    of UIntLit:
+      literal = $parts.uintVal & "'u64"
+    of CharLit:
+      literal = $ord(parts.charLit)
+    of FloatLit:
+      literal = case classify(parts.floatVal)
+        of fcNan: "system.NaN"
+        of fcInf: "system.Inf"
+        of fcNegInf: "system.NegInf"
+        else: $parts.floatVal
+    else:
+      discard
+    if literal.len > 0:
+      result = NativeDefault(kind: ndCast, typeSymbol: typeSymbol,
+        children: @[NativeDefault(kind: ndLiteral, value: literal)])
+  of "bracket":
+    if not parts.hasMore:
+      result = NativeDefault(kind: ndLiteral, value: "[]")
+  of "curly":
+    result = NativeDefault(kind: ndSet)
+    while parts.hasMore:
+      let item = readDefaultExpr(parts, context, layouts)
+      if item.isNil:
+        return nil
+      result.children.add item
+      parts.skip
+  of "hstdconv", "hsubconv", "conv":
+    if not parts.hasMore:
+      return
+    parts.skip # The source type node, usually (empty) for an implicit conversion.
+    let source = readDefaultExpr(parts, context, layouts)
+    if source.isNil:
+      return
+    if source.kind == ndLiteral and source.value in ["nil", "[]"]:
+      result = source # These use the surrounding parameter's type.
+    elif typeOrdinal(typeSymbol) in [ord(tyOpenArray), ord(tyVarargs)]:
+      result = source # Open arrays have no explicit conversion syntax.
+    elif typeSymbol.len > 0:
+      result = NativeDefault(kind: ndCast, typeSymbol: typeSymbol, children: @[source])
+  of "call", "command":
+    if not parts.hasMore or parts.kind != Symbol:
+      return
+    let symbol = parts.symName
+    let callee =
+      if symbol in context.imports:
+        NativeDefault(
+          kind: ndImport, value: symbolBase(symbol), importModule: context.imports[symbol]
+        )
+      elif symbol in context.routines:
+        NativeDefault(kind: ndRoutine, value: symbol)
+      else:
+        return
+    result = NativeDefault(kind: ndCall, children: @[callee])
+    parts.skip
+    while parts.hasMore:
+      let arg = readDefaultExpr(parts, context, layouts)
+      if arg.isNil:
+        return nil
+      result.children.add arg
+      parts.skip
+  else:
+    discard
+
 proc parseParamPosition(declaration: Cursor): int =
   var
     children = declaration.childCursor()
@@ -1232,7 +1338,7 @@ proc parseParamPosition(declaration: Cursor): int =
   fail("missing parameter position metadata")
 
 proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
-    layouts: Table[string, AbiTypeEntry]): NativeProc =
+    layouts: Table[string, AbiTypeEntry], defaults: ptr NativeDefaultContext = nil): NativeProc =
   result.genericOrigin = abi.genericOrigin
   result.name = symbolBase(abi.nifSymbol)
   result.nifSymbol = abi.nifSymbol
@@ -1241,16 +1347,19 @@ proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
   result.callConv = "nimcall"
   result.mayRaise = abi.mayRaise
   result.iteratorRoutine = not declaration.findChildTag("iterator").cursorIsNil
+  result.discardable = declaration.isDiscardable
   let descriptor = declaration.findChildTag("td")
   let proc_type = declaration.declarationType
   if descriptor.cursorIsNil and proc_type in layouts:
     let signature = layouts[proc_type].procInfo
+    if signature.unresolvedParams.len > 0:
+      fail("missing parameter declarations for " & abi.nifSymbol & ": " &
+        signature.unresolvedParams.join(", "))
     result.params = signature.params
     result.returnTypeSymbol = signature.returnTypeSymbol
     result.returnByVar = signature.returnByVar
     result.returnByLent = signature.returnByLent
     result.closureEnv = signature.closureEnv
-    result.discardable = declaration.hasDescendantIdent("discardable")
     return
   if result.iteratorRoutine:
     if not descriptor.cursorIsNil:
@@ -1259,7 +1368,6 @@ proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
         if part.kind == Ident and part.strVal == "closure":
           result.closureEnv = true
         part.skip
-  result.discardable = declaration.hasDescendantIdent("discardable")
   let formals = declaration.findDescendantTag("formalparams")
   if formals.cursorIsNil:
     fail("missing resolved signature for " & abi.nifSymbol)
@@ -1282,7 +1390,7 @@ proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
   type IndexedParam = tuple[position: int, param: NativeParam]
 
   proc collectParams(node: Cursor, owner: string, layouts: Table[string, AbiTypeEntry],
-      params: var seq[IndexedParam]) =
+      defaults: ptr NativeDefaultContext, params: var seq[IndexedParam]) =
     var nested = node.childCursor()
     while nested.hasMore:
       if nested.kind == TagLit:
@@ -1293,15 +1401,17 @@ proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
               var param = nested.parseParam
               fields.skip # The parameter's default AST follows its owner.
               readParamDefault(fields, layouts, param)
+              if defaults != nil and param.defaultValue.len == 0:
+                param.defaultExpr = readDefaultExpr(fields, defaults[], layouts)
               params.add (nested.parseParamPosition, param)
               break
             fields.skip
         else:
-          collectParams(nested, owner, layouts, params)
+          collectParams(nested, owner, layouts, defaults, params)
       nested.skip
 
   var params: seq[IndexedParam]
-  collectParams(formals, abi.nifSymbol, layouts, params)
+  collectParams(formals, abi.nifSymbol, layouts, defaults, params)
   params.sort(
     proc(left, right: IndexedParam): int =
       cmp(left.position, right.position)
@@ -1312,7 +1422,7 @@ proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
 proc unwrapSignatureTypes(procInfo: var NativeProc, layouts: Table[string, AbiTypeEntry]) =
   for param in procInfo.params.mitems:
     let modifierKind = typeOrdinal(param.typeSymbol)
-    if modifierKind in [ord(tyVar), ord(tySink)]:
+    if modifierKind in [ord(tyVar), ord(tySink), ord(tyOwned), ord(tyLent)]:
       if param.typeSymbol notin layouts or layouts[param.typeSymbol].elementTypeSymbol.len == 0:
         fail("native ABI parameter modifier has no payload: " & param.typeSymbol)
       param.byVar = modifierKind == ord(tyVar)
@@ -1825,6 +1935,21 @@ proc findSemanticDeclaration(modules: var seq[bif.BifModule], symbol: string): C
     if not declaration.cursorIsNil:
       return declaration
 
+proc readSharedProcDefaults(routine: var NativeProc, modules: var seq[bif.BifModule],
+    defaults: NativeDefaultContext, layouts: Table[string, AbiTypeEntry]) =
+  for param in routine.params.mitems:
+    let declaration = findSemanticDeclaration(modules, param.nifSymbol)
+    if not declaration.cursorIsNil:
+      var fields = declaration.childCursor()
+      while fields.hasMore:
+        if fields.kind == Symbol and fields.symName == routine.nifSymbol:
+          fields.skip
+          readParamDefault(fields, layouts, param)
+          if param.defaultValue.len == 0:
+            param.defaultExpr = readDefaultExpr(fields, defaults, layouts)
+          break
+        fields.skip
+
 proc readModuleSource*(path: string): string
 
 func isStdTablesSource(path: string): bool =
@@ -1877,8 +2002,12 @@ proc bifNativeDescription(
       result.applicationModules.add identity
 
     var module = bif.load(path)
+    var parameters: Table[string, Cursor]
+    for symbol, _, declaration in module.declarations:
+      if declaration.tagIs("sd") and not declaration.findChildTag("param").cursorIsNil:
+        parameters[symbol] = declaration
     for _, _, declaration in module.declarations:
-      collectBifLayouts(declaration, layouts)
+      collectBifLayouts(declaration, layouts, addr parameters)
 
   finalizeLayouts(layouts)
   for layout in layouts.values:
@@ -2090,6 +2219,7 @@ proc buildNativeApi(
     typeImports: openArray[NativeTypeImport],
     opaqueExports: openArray[NativeOpaqueExport],
     sourceRoot: string,
+    defaultImports: openArray[NativeDefaultImport],
 ): NativeApi =
   var description = sourceDescription
   result.libraryName = description.libraryName
@@ -2454,6 +2584,11 @@ proc buildNativeApi(
           ancestor = if base.kind in ["ref", "alias"]: base.elementTypeSymbol
                      else: base.baseTypeSymbol
         typ.opaqueAncestors = visiting
+      elif typ.opaqueRef:
+        if not opaque.finalRef:
+          fail("rebuild the producer for the opaque reference " & typ.name)
+        if layout.inheritable or layout.baseTypeSymbol.len > 0:
+          fail("opaque reference storage requires a final record: " & typ.name)
       else:
         layout = resolveOpaqueLayout(layout.typeSymbol, visiting)
       collectReferencedLayoutDependencies(
@@ -2465,7 +2600,7 @@ proc buildNativeApi(
       )
       for hook in description.hooks:
         if hook.typeSymbol in chain or hook.typeSymbol == typ.typeId or
-            (not typ.opaqueRootRef and hook.typeSymbol == layout.typeSymbol):
+            (not typ.opaqueRef and hook.typeSymbol == layout.typeSymbol):
           fail(
             "opaque exports cannot override custom/forbidden ownership hooks: " &
               typ.name
@@ -2473,7 +2608,7 @@ proc buildNativeApi(
       typ.opaque = true
       typ.kind = if typ.opaqueRef: ntRefObject else: ntObject
       typ.opaqueHookPrefix = opaque.hookPrefix
-      if typ.opaqueRootRef:
+      if typ.opaqueRef:
         typ.opaqueSize = pointerSize
         typ.opaqueAlignment = pointerAlignment
         typ.record = @[]
@@ -2554,12 +2689,39 @@ proc buildNativeApi(
     for symbol in typ.equivalentTypeSymbols:
       represented[symbol] = true
 
+  var defaults: NativeDefaultContext
+  let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
+  for module in description.modules:
+    if module.name == "system" and module.sourcePath.replace('\\', '/').endsWith("/lib/system.nim"):
+      defaults.systemModule = module.identity
+    for config in defaultImports:
+      let selector = includeProc(config.name, config.source)
+      if selector.matchesNativeSource(module.sourcePath, sourceRoot, compilerPaths, config.name):
+        var source = bif.load(module.bifPath)
+        for symbol, visibility, declaration in source.declarations:
+          if visibility == ivExported and symbolModule(symbol) == module.identity and
+              symbolBase(symbol) == config.name and declaration.tagIs("sd") and
+              ["const", "proc", "func", "converter"].anyIt(
+                not declaration.findChildTag(it).cursorIsNil):
+            let previous = defaults.imports.getOrDefault(symbol)
+            if previous.len > 0 and previous != config.module:
+              fail("conflicting native default imports for " & config.name)
+            defaults.imports[symbol] = config.module
+  for layout in layouts.values:
+    for member in layout.enumValues:
+      defaults.enums[member.nifSymbol] = layout.typeSymbol
+  for item in description.procs:
+    if not item.mayRaise:
+      defaults.routines[item.nifSymbol] = true
+
   for item in description.procs:
     let nifSymbol = item.nifSymbol
     let declaration = findSemanticDeclaration(modules, nifSymbol)
     if declaration.cursorIsNil:
       fail("semantic declaration not found for " & nifSymbol)
-    var routine = parseNativeProc(declaration, item, layouts)
+    var routine = parseNativeProc(declaration, item, layouts, addr defaults)
+    if declaration.findChildTag("td").cursorIsNil:
+      readSharedProcDefaults(routine, modules, defaults, layouts)
     routine.returnTypeSymbol = item.resolvedReturnTypeSymbol
     routine.returnByVar = typeOrdinal(routine.returnTypeSymbol) == ord(tyVar)
     routine.returnByLent = typeOrdinal(routine.returnTypeSymbol) == ord(tyLent)
@@ -2600,7 +2762,7 @@ proc buildNativeApi(
     let isMaterializedSemanticType =
       typ.kind != ntAlias and moduleIdentity in applicationModules and
       (typ.opaque or typ.typeId notin hiddenOpaqueDependencies)
-    if typ.opaqueRootRef or typ.sharedRootRef or isSignatureType or isMaterializedSemanticType:
+    if typ.opaqueRef or typ.sharedRootRef or isSignatureType or isMaterializedSemanticType:
       if moduleIdentity.len > 0 and moduleIdentity in skipSystemModuleTypeSymbols:
         continue
       collectReferencedType(
@@ -2802,6 +2964,7 @@ proc readBifNativeApi*(
     exportConfig.typeImports,
     selectedTypes.filterIt(not it.subclassable),
     sourceRoot,
+    exportConfig.defaultImports,
   )
   for shared in selectedTypes:
     if not shared.subclassable: continue

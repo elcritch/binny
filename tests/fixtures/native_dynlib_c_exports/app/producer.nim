@@ -1,7 +1,10 @@
 import ../dep/pixie
+import ../dep/defaults as sharedDefaults
 import ../other/common as otherCommon
 import std/[macros, unicode]
 import unrelated
+import selected
+let weightedIntTotal {.used.} = weightedTotal[int]
 include "shared.inc"
 discard unrelated.otherMarker()
 
@@ -44,3 +47,37 @@ macro emitOffsets(first, second: untyped): untyped =
     result.add expansion
 
 emitOffsets(int16, int32)
+
+type
+  Priority* = distinct float32
+  Edge* {.pure.} = enum
+    left, right
+
+const
+  AllEdges = {Edge.left, Edge.right}
+  Required = Priority(10.0'f32)
+
+proc nativeDefaults*(
+    point = sharedDefaults.InitialPoint,
+    items: openArray[int] = [],
+    image: Image = nil,
+    callback: proc(): int {.closure, raises: [].} = nil,
+    size = NaN,
+    amount = 2.5'f32,
+    edges = AllEdges,
+    priority = Required,
+    offset = sharedDefaults.offset(4'i16),
+    stamp = otherCommon.defaultStamp(),
+): int {.discardable.} =
+  result = int(point.x + point.y + amount + float32(priority)) + offset + stamp
+  result += items.len + edges.card
+  if image != nil: result += image.width
+  if callback != nil: result += callback()
+  if size == size: result += int(size)
+
+proc privateDefault(): int = otherCommon.defaultStamp()
+proc requiresExplicitValue*(value = privateDefault()): int = value
+
+proc returnsValue*(): int =
+  proc helper(): int {.discardable.} = 42
+  helper()

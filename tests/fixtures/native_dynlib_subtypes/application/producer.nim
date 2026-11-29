@@ -67,7 +67,13 @@ proc useLabelStyle*(style = currentLabelStyle): LabelStyle {.raises: [].} =
   style
 
 const labelPrefix = "> "
-nativeNim("headers/widgets"):
+let widgetProtocol* = "widget"
+registerNativeNim(widgetProtocol):
+  template widgetDescription*(): string = "projected widget"
+
+nativeNim:
+  project:
+    widgetProtocol
   client:
     const labelPrefix = "> "
   shared:

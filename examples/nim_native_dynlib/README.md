@@ -129,6 +129,28 @@ Arguments do not accept globs. For example, with FigDraw's
 }
 ```
 
+Use optional `paramTypes` in `includeProcs` or `excludeProcs` to match the
+routine's full, ordered list of resolved Nim parameter types. Include
+parameters with defaults and modifiers such as `var` or `sink`. An empty
+array selects a zero-parameter routine. Omit the field to allow any
+parameter list. Types use the same spelling as `typeArgs`, including the
+declaring source for named types. For example, this selects
+`render(target: Image; label: string)`:
+
+```json
+{
+  "includeProcs": [
+    {"source": "rendering.nim", "name": "render",
+     "paramTypes": ["types.nim:Image", "string"]}
+  ]
+}
+```
+
+In Nim, import `std/options` and pass
+`paramTypes = some(@["types.nim:Image", "string"])` to `includeProc` or
+`excludeProc`. Use `typeArgs` and `paramTypes` together to select an overload of
+a concrete generic specialization.
+
 The optional `typeImports.source` identifies the producer declaration's module,
 independently of the consumer's `module` import path. It uses the same relative
 path/glob rules as routine selection. Omitting it retains strict name ambiguity
@@ -255,7 +277,7 @@ Sets, tables, and deques also reuse their standard-library declarations without
 or nested inside other containers.
 
 Public regular and closure iterators are supported with the regular C backend.
-They use the same `includeProcs`, `excludeProcs`, and concrete generic `typeArgs`
+They use the same `includeProcs`, `excludeProcs`, `paramTypes`, and concrete generic `typeArgs`
 selectors as procedures. The generated client API still declares `iterator`,
 so normal `for value in values(...)` loops work without importing the producer.
 Closure iterators retain `{.closure.}`, direct resumable calls, and `finished()`.

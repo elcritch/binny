@@ -9,7 +9,7 @@ type BindingFile* = tuple[path, content: string]
 
 type RoutineGroup = object
   routines: seq[NativeProc]
-  rootRefs: seq[NativeType]
+  opaqueRefs: seq[NativeType]
 
 proc moduleInterfaces(
     nimcacheDir, sourceRoot: string, modules: seq[NativeBindingModule]
@@ -45,12 +45,18 @@ proc importPath(path, fromFile: string): string =
   if not result.startsWith("."): result = "./" & result
 
 proc nativeDeclarations(
-    nimcacheDir, sourcePath: string, modules: seq[NativeBindingModule]
+    nimcacheDir, sourceRoot, sourcePath: string, modules: seq[NativeBindingModule]
 ): seq[seq[string]] =
-  var owners: Table[string, int]
+  var owners, facadeOwners: Table[string, int]
   result.setLen(modules.len)
   for index, header in modules:
     owners[header.path] = index
+    for source in header.sources:
+      let path = expandFilename(sourceRoot / source)
+      if path in facadeOwners and facadeOwners[path] != index:
+        facadeOwners[path] = -1
+      else:
+        facadeOwners[path] = index
   for path in sorted(toSeq(activeSemanticBifPaths(nimcacheDir, sourcePath))):
     var module = bif.load(path)
     for name, _, declaration in module.declarations:
@@ -60,7 +66,16 @@ proc nativeDeclarations(
       if value.cursorIsNil or not value.strVal.startsWith(nativeNimDeclarationFormat):
         continue
       let parts = value.strVal.split('\n', maxsplit = 2)
-      if parts.len == 3 and parts[1] in owners:
+      if parts.len != 3:
+        continue
+      if parts[1].len == 0:
+        let source = module.readModuleSource()
+        let owner = facadeOwners.getOrDefault(source, -1)
+        if owner < 0:
+          raise newException(NativeArtifactError,
+            "nativeNim requires a unique bindingModules entry for " & source)
+        result[owner].add parts[2]
+      elif parts[1] in owners:
         result[owners[parts[1]]].add parts[2]
 
 proc generateModuleHeaders*(
@@ -80,7 +95,7 @@ proc generateModuleHeaders*(
     imports = bindingImports(api)
 
   result.add (runtime & ".nim", generateBindingRuntime(api,
-    libraryNameStrdefine = libraryNameStrdefine, includeRootRefConversions = false))
+    libraryNameStrdefine = libraryNameStrdefine, includeOpaqueRefHelpers = false))
   var
     all = generatedHeader & "import " & importPath(runtime, output) & " as binnyRuntime\nexport binnyRuntime\n"
     headers: seq[BindingFile]
@@ -93,6 +108,7 @@ proc generateModuleHeaders*(
     if fileKey == outputKey or fileKey.startsWith(partsPrefix):
       raise newException(NativeArtifactError, "binding module overlaps generated ABI: " & header.path)
     var content = generatedHeader & "import " & importPath(runtime, file) & " as binnyRuntime\n"
+    content.add "export binnyRuntime.nativeLibrary\n"
     var types: HashSet[tuple[name, runtimeName: string]]
     var importedTypes: HashSet[tuple[path, name: string]]
     for typ in api.types:
@@ -133,11 +149,11 @@ proc generateModuleHeaders*(
       if routine.nifSymbol in iface or routine.genericOrigin in iface: owners.add i
     groups.mgetOrPut(owners, RoutineGroup()).routines.add routine
   for typ in api.types:
-    if not typ.opaqueRootRef: continue
+    if not typ.opaqueRef: continue
     var owners: seq[int]
     for i, iface in interfaces:
       if typ.nifSymbol in iface: owners.add i
-    groups.mgetOrPut(owners, RoutineGroup()).rootRefs.add typ
+    groups.mgetOrPut(owners, RoutineGroup()).opaqueRefs.add typ
 
   var index = 0
   for owners, groupMembers in groups.pairs:
@@ -149,8 +165,10 @@ proc generateModuleHeaders*(
     var content = generatedHeader & "import ./runtime as binnyRuntime\n"
     for dependency in imports:
       content.add "from " & dependency & " import nil\n"
-    content.add generateRootRefConversions(api, routineTypes, groupMembers.rootRefs, "binnyRuntime.nativeLibrary")
-    content.add generateRoutineDeclarations(groupApi, routineTypes)
+    content.add generateOpaqueRefHelpers(
+      api, routineTypes, groupMembers.opaqueRefs, "binnyRuntime.nativeLibrary"
+    )
+    content.add generateRoutineDeclarations(groupApi, routineTypes, api)
     result.add (group & ".nim", content)
     all.add "import " & importPath(group, output) & "\nexport " & name & "\n"
     for owner in owners:
@@ -158,7 +176,7 @@ proc generateModuleHeaders*(
         "\nexport " & name & "\n"
       routineImports[owner].add "import ./" & name & "\n"
     inc index
-  for owner, declarations in nativeDeclarations(nimcacheDir, sourcePath, modules):
+  for owner, declarations in nativeDeclarations(nimcacheDir, sourceRoot, sourcePath, modules):
     if declarations.len == 0:
       continue
     let name = "declarations" & $owner

@@ -1,10 +1,14 @@
 import portable/[math, types]
+import std/times as clock
 
 proc doubleValue*(value: int): int {.raises: [].} =
   value * 2
 
 proc failValue*(message: string): int =
   raise newException(ValueError, message)
+
+proc failAfter*(duration = clock.initDuration(milliseconds = 250), position = doubleValue(21)) =
+  raise newException(ValueError, $clock.inMilliseconds(duration) & " " & $position)
 
 proc toExternalValue(amount: int): ExternalValue =
   ExternalValue(amount: amount)
