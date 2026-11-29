@@ -31,6 +31,10 @@ type
     iteratorRoutine*: bool
     inlineRoutine: bool
     sourceLine, sourceColumn: int
+    expansionLine, expansionColumn: int
+    expansionFile, declarationFile: string
+    matchParameterTypes: bool
+    overloadParameters: seq[string]
     genericArguments: seq[string]
     genericSources: seq[string]
     genericOrigin: string
@@ -673,10 +677,12 @@ proc publicRoutineSymbols*(
             if typeParts.kind == Ident and typeParts.strVal == "inline":
               inlineRoutine = true
             typeParts.skip
+        var implementation: Cursor
         var children = declaration.childCursor()
         while children.hasMore:
           if children.kind == TagLit and children.tagName in routineKinds and
               not children.findChildTag("ht").cursorIsNil:
+            implementation = children
             let pragmas = children.findChildTag("pragma")
             inlineRoutine = inlineRoutine or
               (not pragmas.cursorIsNil and pragmas.hasDescendantIdent("inline"))
@@ -689,7 +695,13 @@ proc publicRoutineSymbols*(
           inlineRoutine: inlineRoutine,
           iteratorRoutine: not declaration.findChildTag("iterator").cursorIsNil,
           sourceLine: int(position.line), sourceColumn: int(position.col),
+          declarationFile: declaration.lineInfoFile,
         )
+        if not implementation.cursorIsNil:
+          let expansion = implementation.rawLineInfo
+          result[^1].expansionFile = implementation.lineInfoFile
+          result[^1].expansionLine = int(expansion.line)
+          result[^1].expansionColumn = int(expansion.col)
   var generic_instances: seq[NativeExportSymbol]
   for instance in instances:
     if instance.origin in generic_origins:
@@ -745,8 +757,28 @@ proc publicRoutineSymbols*(
         if key notin seen:
           seen.incl key
           result.add routine
+  # A macro can give multiple generated overloads both the same name position
+  # and the same expansion site. Ask the compiler to compare their formal types.
+  type RoutineLocation = tuple
+    name, declarationFile, expansionFile: string
+    line, column, expansionLine, expansionColumn: int
+  proc location(routine: NativeExportSymbol): RoutineLocation =
+    (routine.nifSymbol.semanticName, routine.declarationFile, routine.expansionFile,
+     routine.sourceLine, routine.sourceColumn, routine.expansionLine, routine.expansionColumn)
+  var locationCounts = initCountTable[RoutineLocation]()
+  for routine in result:
+    if routine.genericOrigin.len == 0: locationCounts.inc routine.location
   result = applyExportConfig(result, sourceRoot, compilerPaths, exportConfig)
   result.rejectForbiddenExceptions(sourceRoot, exportConfig)
+  for routine in result.mitems:
+    if routine.genericOrigin.len == 0 and locationCounts[routine.location] > 1:
+      if evidence.sources.len == 0:
+        for path in paths:
+          var module = bif.load(path)
+          evidence.addModule(module, bifModuleSuffix(path), module.readModuleSource())
+      routine.matchParameterTypes = true
+      routine.overloadParameters = evidence.overloadParameterTypes(
+        evidence.originDeclaration(routine.nifSymbol), routine.genericSources)
   var signatures: Table[string, string]
   for routine in result:
     if routine.genericOrigin.len == 0: continue
@@ -1265,6 +1297,17 @@ proc writeCBackendRoot(
   if result.len > 0:
     content.add """
 
+proc binnySameParameters(candidate, expected: NimNode): bool {.compileTime.} =
+  let actual = candidate.getTypeInst[0]
+  let wanted = expected.getTypeInst[0]
+  var position = 1
+  for i in 1..<actual.len:
+    for j in 0..<actual[i].len-2:
+      if position >= wanted.len or not sameType(actual[i][j], wanted[position][0]):
+        return false
+      inc position
+  result = position == wanted.len
+
 proc binnyCatch(body: NimNode): NimNode {.compileTime.} =
   when declared(binnyPendingException):
     result = quote do:
@@ -1459,12 +1502,20 @@ proc binnyIteratorFactory(
         keepMacro = "binnyExportInline" & $index
         exportName = result[routine.thunkKey].getStr
         thunk_builder = if routine.iteratorRoutine: "binnyIteratorFactory" else: "binnyInlineThunk"
-      content.add "\nmacro " & keepMacro & "(): untyped =\n"
+      let macroParameter = if routine.matchParameterTypes: "expected: typed" else: ""
+      content.add "\nmacro " & keepMacro & "(" & macroParameter & "): untyped =\n"
       content.add "  result = newStmtList()\n"
       content.add "  for symbol in bindSym(" & name.nimStringLiteral & ", brForceOpen):\n"
       content.add "    let implementation = symbol.getImpl\n"
       content.add "    let position = implementation[0].lineInfoObj\n"
-      content.add "    if position.filename == " & source.nimStringLiteral & " and\n"
+      let declarationFile = if routine.declarationFile.len > 0: routine.declarationFile else: source
+      content.add "    if position.filename == " & declarationFile.nimStringLiteral & " and\n"
+      if routine.matchParameterTypes:
+        content.add "        binnySameParameters(symbol, expected) and\n"
+      if routine.expansionFile.len > 0:
+        content.add "        implementation.lineInfoObj.filename == " & routine.expansionFile.nimStringLiteral & " and\n"
+        content.add "        implementation.lineInfoObj.line == " & $routine.expansionLine & " and\n"
+        content.add "        implementation.lineInfoObj.column == " & $routine.expansionColumn & " and\n"
       content.add "        position.line == " & $routine.sourceLine & " and\n"
       content.add "        position.column == " & $routine.sourceColumn & ":\n"
       if routine.genericOrigin.len > 0:
@@ -1490,7 +1541,12 @@ proc binnyIteratorFactory(
           "  result = " & thunk_builder & "(symbol, " & exportName.nimStringLiteral &
             ", " & $routine.mayRaise & ")\n",
           insertion)
-      content.add "\n" & keepMacro & "()\n"
+      if routine.matchParameterTypes:
+        var parameters: seq[string]
+        for i, typ in routine.overloadParameters: parameters.add "p" & $i & ": " & typ
+        content.add "\n" & keepMacro & "(proc(" & parameters.join(", ") & ") = discard)\n"
+      else:
+        content.add "\n" & keepMacro & "()\n"
 
   var typeHooks: Table[string, seq[NativeHookSymbol]]
   for hook in hooks:

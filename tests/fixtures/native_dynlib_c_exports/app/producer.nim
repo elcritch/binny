@@ -1,6 +1,6 @@
 import ../dep/pixie
 import ../other/common as otherCommon
-import std/unicode
+import std/[macros, unicode]
 
 type Owned* = object
   data*: ptr int
@@ -26,3 +26,18 @@ proc producerValue*(): int =
 discard producerValue()
 markInitialized()
 discard runeLenAt("a", 0)
+
+# Both specializations share the template declaration's source location.
+template exportOffset(T: typedesc, amount: int) =
+  proc applyOffset*(output: var T, value: int) {.inline.} =
+    output = T(value + amount)
+
+# Deliberately map the two invocations to one expansion site as well.
+macro emitOffsets(first, second: untyped): untyped =
+  result = newStmtList()
+  for (typ, amount) in [(first, 3), (second, 7)]:
+    let expansion = newCall(bindSym"exportOffset", typ, newLit(amount))
+    expansion.copyLineInfo(first)
+    result.add expansion
+
+emitOffsets(int16, int32)

@@ -120,6 +120,11 @@ doAssert other == 9 and copy(1) == 101
 doAssert producerInitialized()
 when declared(producerValue):
   doAssert producerValue() == 112
+  var narrow: int16
+  var wide: int32
+  applyOffset(narrow, 10)
+  applyOffset(wide, 10)
+  doAssert narrow == 13 and wide == 17
 let loaded = readImage("direct")
 doAssert loaded.width == 6 and loaded.height == 2
 doAssert readImage(5).height == 3

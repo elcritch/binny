@@ -134,12 +134,15 @@ type
     buf*: TokenBuf
     index*: seq[IndexEntry]
 
-proc findDeclaration*(module: var BifModule; name: string): Cursor =
-  ## Returns the indexed declaration for ``name``, or a nil cursor when absent.
+proc findDeclaration*(module: var BifModule; name: string; tag = ""): Cursor =
+  ## Returns an indexed declaration, optionally requiring its enclosing tag.
   result = default(Cursor)
   for entry in module.index:
     if poolSym(module.buf.pool, entry.sym) == name:
-      return module.buf.cursorAt(entry.pos)
+      let declaration = module.buf.cursorAt(entry.pos)
+      if tag.len == 0 or
+          (declaration.kind == TagLit and declaration.tags.tagName(declaration.cursorTagId) == tag):
+        return declaration
 
 iterator declarations*(module: var BifModule):
     tuple[name: string, visibility: IndexVis, declaration: Cursor] =
