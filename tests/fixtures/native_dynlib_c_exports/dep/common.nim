@@ -2,6 +2,11 @@ type Image* = ref object
   width*, height*: int
   data*: seq[uint8]
 
+type Value* = object
+  first*: int
+
+proc copy*(value: Value): Value = value
+
 proc newImage*(width, height: int): Image =
   Image(width: width, height: height, data: newSeq[uint8](width * height))
 

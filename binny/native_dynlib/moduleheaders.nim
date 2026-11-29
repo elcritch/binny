@@ -72,7 +72,7 @@ proc generateModuleHeaders*(
     if fileKey == outputKey or fileKey.startsWith(partsPrefix):
       raise newException(NativeArtifactError, "binding module overlaps generated ABI: " & header.path)
     var content = generatedHeader & "import " & importPath(runtime, file) & " as binnyRuntime\n"
-    var types: HashSet[string]
+    var types: HashSet[tuple[name, runtimeName: string]]
     var importedTypes: HashSet[tuple[path, name: string]]
     for typ in api.types:
       if typ.nifSymbol notin interfaces[i] and typ.genericOrigin notin interfaces[i]:
@@ -81,12 +81,20 @@ proc generateModuleHeaders*(
         if typ.exported:
           importedTypes.incl (typ.importModule, nimIdentifier(typ.name))
         continue
-      let name = names.getOrDefault(typ.nifSymbol)
-      if name.len == 0 or typ.nifSymbol == typ.typeId or '[' in name: continue
-      let ident = name.rsplit('.', 1)[^1]
-      types.incl ident
-    for ident in sorted(toSeq(types)):
-      content.add "export binnyRuntime." & ident & "\n"
+      let runtimeName = names.getOrDefault(typ.nifSymbol)
+      if runtimeName.len == 0 or typ.nifSymbol == typ.typeId or '[' in runtimeName:
+        continue
+      types.incl (nimIdentifier(typ.name), runtimeName)
+    var nameCounts: CountTable[string]
+    for item in types:
+      nameCounts.inc item.name.normalize
+    for item in importedTypes:
+      nameCounts.inc item.name.normalize
+    for (name, runtimeName) in sorted(toSeq(types)):
+      if name != runtimeName and nameCounts[name.normalize] == 1:
+        content.add "type " & name & "* = binnyRuntime." & runtimeName & "\n"
+      else:
+        content.add "export binnyRuntime." & runtimeName & "\n"
     var importAliases: Table[string, string]
     for (path, name) in sorted(toSeq(importedTypes)):
       if path notin importAliases:
