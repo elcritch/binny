@@ -241,7 +241,7 @@ proc typeNames*(api: NativeApi, qualifyImports = false): Table[string, string] =
             break
           arguments.add expression
         if arguments.len == typ.genericArguments.len:
-          let head = if typ.imported and typ.importModule.len > 0:
+          let head = if typ.importModule.len > 0 and (typ.imported or qualifyImports):
                        aliases[typ.importModule] & "." & nimIdentifier(typ.name)
                      else: nimIdentifier(typ.name)
           rendered = head & "[" & arguments.join(", ") & "]"

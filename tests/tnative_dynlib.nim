@@ -1,4 +1,4 @@
-import std/[assertions, os, osproc, strutils, tempfiles]
+import std/[assertions, os, osproc, strutils, tables, tempfiles]
 import binny/native_dynlib
 import binny/native_dynlib/[artifacts, model]
 import binny/native_dynlib/staticlib
@@ -570,6 +570,8 @@ block generated_module_resolves_nested_slices_before_containers:
     ],
   )
   let generated = generateNativeModule(api)
+  let splitNames = typeNames(api, qualifyImports = true)
+  doAssert splitNames["`t11.1.sample"] == "tables.Table[int, HSlice[int, int]]"
   doAssert "values: seq[HSlice[int, int]]" in generated
   doAssert "): Table[int, HSlice[int, int]]" in generated
   doAssert "doAssert sizeof(HSlice[int, int]) == 16" in generated
