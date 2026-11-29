@@ -1321,7 +1321,9 @@ proc readDefaultExpr(
     let symbol = parts.symName
     let callee =
       if symbol in context.imports:
-        NativeDefault(kind: ndImport, value: symbolBase(symbol), importModule: context.imports[symbol])
+        NativeDefault(
+          kind: ndImport, value: symbolBase(symbol), importModule: context.imports[symbol]
+        )
       elif symbol in context.routines:
         NativeDefault(kind: ndRoutine, value: symbol)
       else:

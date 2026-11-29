@@ -1035,8 +1035,8 @@ proc generateRoutineDeclarations*(
       result.add "\nproc binnyNativeProc" & $index & "(" & params(procInfo, names) & ")" & returnDecl
       result.add " {.importc: " & procInfo.cSymbol.escape & ".}\n"
     else:
-      result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" &
-        params(procInfo, names, includeDefaults = true, defaults = defaults[index]) & ")" & returnDecl
+      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index])
+      result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" & formals & ")" & returnDecl
       result.add " {.importc: " & procInfo.cSymbol.escape
       if procInfo.discardable:
         result.add ", discardable"
@@ -1049,8 +1049,8 @@ proc generateRoutineDeclarations*(
   for index, procInfo in api.procs:
     if procInfo.mayRaise and not procInfo.iteratorRoutine:
       let returnDecl = returnDeclaration(procInfo, names)
-      result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" &
-        params(procInfo, names, includeDefaults = true, defaults = defaults[index]) & ")" & returnDecl
+      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index])
+      result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" & formals & ")" & returnDecl
       if procInfo.discardable:
         result.add " {.discardable.}"
       result.add " =\n"
@@ -1072,8 +1072,8 @@ proc generateRoutineDeclarations*(
       let state = iteratorLocalName(procInfo, "binnyIterator")
       let value = iteratorLocalName(procInfo, "binnyValue")
       var arguments = procInfo.params.mapIt(nimIdentifier(it.name)).join(", ")
-      result.add "\niterator " & nimIdentifier(procInfo.name) & "*(" &
-        params(procInfo, names, includeDefaults = true, defaults = defaults[index]) & ")" & return_decl
+      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index])
+      result.add "\niterator " & nimIdentifier(procInfo.name) & "*(" & formals & ")" & return_decl
       if procInfo.closureEnv:
         result.add " {.closure.}"
       result.add " =\n  let " & state & " = binnyIteratorFactory" & $index & "()\n"

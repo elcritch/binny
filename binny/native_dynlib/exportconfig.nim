@@ -300,8 +300,8 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
 
   root.requireObject("native export config")
   root.rejectUnknownFields(
-    ["includeProcs", "excludeProcs", "requireMatches", "typeImports", "opaqueTypes", "bindingModules",
-      "defaultImports"],
+    ["includeProcs", "excludeProcs", "requireMatches", "typeImports", "opaqueTypes",
+      "bindingModules", "defaultImports"],
     "native export config",
   )
 
