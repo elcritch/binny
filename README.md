@@ -170,17 +170,23 @@ recompiling their implementation in the consumer:
 }
 ```
 
-The selected names remain public, but their fields and field-type dependencies
-do not. Direct native calls still use the original ABI. Reference aliases share
-ownership; value copies and destruction delegate to producer-generated hooks.
-Private storage preserves scalar and managed-field calling conventions, and
-producer size/alignment checks run when the consumer module initializes.
+Selected types keep their public names and hide their fields. For a producer
+hierarchy such as `Button = ref object of Widget`, list both `Button` and
+`Widget` under `opaqueTypes`. Consumers can then pass a button to an ordinary
+procedure taking a widget. Assigning the button to a widget variable keeps the
+same instance alive, including its derived fields. Its final release runs the
+producer's destructor. Intermediate classes can stay private.
+
+For opaque values, generated hooks delegate copies and destruction to the
+producer. Private storage preserves scalar and managed-field calling conventions,
+and producer size and alignment checks run when the consumer module initializes.
 
 Opaque exports currently require the normal C backend, matching ARC/atomicARC
-producer and consumer builds, and `-d:useMalloc`. Only plain, final records (or
-references to them) are supported; variants, inheritance, packed/union records,
-closure fields, and custom/forbidden hooks on the selected record are rejected.
-ORC tracing and incremental-backend opaque exports are not supported yet.
+producer and consumer builds, and `-d:useMalloc`. For values and refs to final
+records, use plain objects with ordinary fields and compiler-generated ownership
+hooks. Variant layouts, packing, unions and closure fields require a different
+representation for these records. Inherited refs retain the producer's full
+object and use its runtime type information for destruction.
 Selectors must resolve to exactly one public type, cannot overlap `typeImports`,
 and may use source globs to disambiguate dependencies. Generate bindings for
 each producer platform/backend: private storage is not a cross-platform binary ABI.

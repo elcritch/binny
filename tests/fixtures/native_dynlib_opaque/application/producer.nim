@@ -26,6 +26,23 @@ type
     entries: OrderedTable[int8, Entries]
     generations: Table[int8, uint64]
 
+  Widget* = ref object of RootObj
+    caption*: string
+
+  Control = ref object of Widget
+
+  Button* = ref object of Control
+    lease: Lease
+
+proc newButton*(caption: string): Button =
+  Button(caption: caption, lease: newLease())
+
+proc widgetCaption*(widget: Widget): string =
+  widget.caption
+
+proc buttonLeaseLabel*(button: Button): string =
+  button.lease.label
+
 proc newRenderer*(): NativeRenderer =
   result = NativeRenderer(state: newState())
   backend.`enabled=`(result, true)

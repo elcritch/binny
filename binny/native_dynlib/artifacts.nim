@@ -496,6 +496,9 @@ proc generateTypes(api: NativeApi, names: Table[string, string]): string =
   # Case discriminants and their selectors need complete enum declarations,
   # even though other fields can refer forward within the same type section.
   for typ in types.filterIt(it.kind == ntEnum) & types.filterIt(it.kind != ntEnum):
+    if typ.opaqueRootRef:
+      result.add "  " & names[typ.nifSymbol] & "* = distinct system.RootRef\n"
+      continue
     if typ.opaqueRef:
       result.add "  " & names[typ.nifSymbol] & "* = ref BinnyOpaquePayload" &
         typ.opaqueHookPrefix & "Storage\n"
@@ -580,6 +583,33 @@ proc generateTypes(api: NativeApi, names: Table[string, string]): string =
     result.add generateRecord(typ.record, names, "    ")
     result.add "\n"
 
+proc generateRootRefConversions(api: NativeApi, names: Table[string, string]): string =
+  for typ in api.types:
+    if not typ.opaqueRootRef:
+      continue
+    let name = names[typ.nifSymbol]
+    let prefix = typ.opaqueHookPrefix
+    result.add "converter " & prefix & "Nil*(value: typeof(nil)): " & name &
+      " {.inline.} = default(" & name & ")\n"
+    let exportsIsNil = api.procs.anyIt(
+      cmpIgnoreStyle(it.name, "isNil") == 0 and it.params.len == 1 and
+      names.getOrDefault(it.params[0].typeSymbol) == name
+    )
+    if not exportsIsNil:
+      result.add "proc isNil*(value: " & name & "): bool {.inline.} = system.RootRef(value).isNil\n"
+    let exportsEquality = api.procs.anyIt(
+      it.name == "==" and it.params.len == 2 and
+      names.getOrDefault(it.params[0].typeSymbol) == name and
+      names.getOrDefault(it.params[1].typeSymbol) == name
+    )
+    if not exportsEquality:
+      result.add "proc `==`*(a, b: " & name & "): bool {.borrow.}\n"
+    for index, ancestor in typ.opaqueAncestors:
+      let base = names[ancestor]
+      result.add "converter " & prefix & "Upcast" & $index & "*(value: " & name &
+        "): " & base & " {.inline.} = " & base & "(system.RootRef(value))\n"
+    result.add "\n"
+
 proc generateFieldChecks(
     typeName: string,
     record: seq[NativeRecordPart],
@@ -641,7 +671,7 @@ static:
       result.add "  doAssert alignof(" & typeName & ") == " & $typ.alignment & "\n"
     if typ.kind == ntObject:
       result.add generateFieldChecks(typeName, typ.record, "  ", typ.imported)
-    if typ.opaque:
+    if typ.opaque and not typ.opaqueRootRef:
       let storage =
         if typ.opaqueRef:
           "BinnyOpaquePayload" & typ.opaqueHookPrefix & "Storage"
@@ -755,6 +785,7 @@ proc generateNativeModule*(
     result.add " {.strdefine.}"
   result.add " = " & libraryName.escape & "\n\n"
   result.add generateTypes(api, names)
+  result.add generateRootRefConversions(api, names)
   result.add generateStaticChecks(api, names)
   for index, procInfo in api.procs:
     if procInfo.iteratorRoutine:
@@ -784,11 +815,20 @@ proc generateNativeModule*(
     if not typ.opaque:
       continue
     let storage =
-      if typ.opaqueRef:
+      if typ.opaqueRef and not typ.opaqueRootRef:
         "BinnyOpaquePayload" & typ.opaqueHookPrefix & "Storage"
       else:
         names[typ.nifSymbol]
     let prefix = typ.opaqueHookPrefix
+    if typ.opaqueRootRef:
+      result.add "proc " & prefix & "RefAbi(): int {.importc.}\n"
+      result.add "proc " & prefix & "Size(): int {.importc.}\n"
+      result.add "proc " & prefix & "Alignment(): int {.importc.}\n"
+      result.add "doAssert " & prefix & "RefAbi() == " & rootRefAbiExpression &
+        ", \"opaque references require matching producer and consumer Nim and ARC configurations\"\n"
+      result.add "doAssert " & prefix & "Size() == sizeof(" & storage & ")\n"
+      result.add "doAssert " & prefix & "Alignment() == alignof(" & storage & ")\n"
+      continue
     result.add "\nproc " & prefix & "Destroy(value: pointer) {.importc.}\n"
     result.add "proc " & prefix & "Copy(dest, source: pointer) {.importc.}\n"
     result.add "proc " & prefix & "Size(): int {.importc.}\n"

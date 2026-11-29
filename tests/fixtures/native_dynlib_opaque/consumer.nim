@@ -6,6 +6,9 @@ static:
   doAssert not compiles(default(NativeState).graphics)
   doAssert not compiles(default(NativeTarget).width)
   doAssert not compiles(default(NativeTableState).entries)
+  doAssert not declared(Control)
+  doAssert not compiles(default(Widget).caption)
+  doAssert not compiles(buttonLeaseLabel(default(Widget)))
 
 proc exercise() =
   doAssert releasedCount() == 0
@@ -54,3 +57,17 @@ proc exercise() =
   doAssert keys == @[1'i8]
 
 exercise()
+
+block inheritedRef:
+  let before = releasedCount()
+  var owner: Widget
+  block:
+    var button = newButton("Run")
+    owner = button
+    doAssert widgetCaption(button) == "Run"
+    doAssert buttonLeaseLabel(button) == "lease"
+    button = default(Button)
+  doAssert releasedCount() == before
+  doAssert widgetCaption(owner) == "Run"
+  owner = default(Widget)
+  doAssert releasedCount() == before + 1
