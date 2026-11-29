@@ -2694,7 +2694,9 @@ proc buildNativeApi(
         var source = bif.load(module.bifPath)
         for symbol, visibility, declaration in source.declarations:
           if visibility == ivExported and symbolModule(symbol) == module.identity and
-              symbolBase(symbol) == config.name and declaration.tagIs("sd"):
+              symbolBase(symbol) == config.name and declaration.tagIs("sd") and
+              ["const", "proc", "func", "converter"].anyIt(
+                not declaration.findChildTag(it).cursorIsNil):
             let previous = defaults.imports.getOrDefault(symbol)
             if previous.len > 0 and previous != config.module:
               fail("conflicting native default imports for " & config.name)
