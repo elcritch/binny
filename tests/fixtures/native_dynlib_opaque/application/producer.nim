@@ -57,6 +57,15 @@ proc widgetCaption*(widget: Widget = nil): string =
   if widget != nil:
     result = widget.caption
 
+proc missingStates*(drawing: NativeDrawingState = nil; widget: Widget = nil): bool =
+  drawing == nil and widget == nil
+
+proc explicitNilChoice*(drawing: NativeDrawingState = nil): int = 1
+proc explicitNilChoice*(drawing: typeof(nil)): int = 2
+
+proc ambiguousNilChoice*(drawing: NativeDrawingState = nil): int = 1
+proc ambiguousNilChoice*(widget: Widget = nil): int = 2
+
 proc buttonLeaseLabel*(button: Button): string =
   button.lease.label
 

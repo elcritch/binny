@@ -17,6 +17,8 @@ type
     routines: seq[string]
     eligibleRoutines: Table[string, NativeProc]
 
+  RoutineSignature = tuple[name, types: string]
+
 func isNimKeyword(value: string): bool =
   let normalized = value.replace("_", "").toLowerAscii
   case normalized
@@ -718,7 +720,7 @@ func hasLengthArgument(nimType: string): bool =
 
 proc params(
     procInfo: NativeProc, names: Table[string, string], includeDefaults = false,
-    defaults: openArray[string] = [],
+    defaults: openArray[string] = [], nilParams: openArray[int] = [], typesOnly = false,
 ): string =
   var parts: seq[string] = @[]
   let hasHiddenLengths = procInfo.params.anyIt(it.hiddenLengthCount > 0)
@@ -764,8 +766,16 @@ proc params(
     else:
       modifier = if param.byVar: "var " elif param.bySink: "sink " else: ""
       typeName = nimType(param.typeSymbol, names)
-    var declaration = nimIdentifier(param.name) & ": " & modifier & typeName
-    if includeDefaults:
+    let explicitNil = nilParams.len > 0 and index == nilParams[0]
+    let declarationType =
+      if explicitNil: "typeof(nil)"
+      elif index in nilParams: modifier & "(" & typeName & " | typeof(nil))"
+      else: modifier & typeName
+    if typesOnly:
+      parts.add declarationType
+      continue
+    var declaration = nimIdentifier(param.name) & ": " & declarationType
+    if includeDefaults and not explicitNil:
       if param.defaultValue.len > 0:
         declaration.add " = "
         if param.defaultIsEnum:
@@ -801,6 +811,39 @@ proc defaultAlias(items: var seq[string], key, prefix: string): string =
     index = items.len
     items.add key
   result = prefix & $index
+
+proc explicitNilOverloads(
+    api: NativeApi, names: Table[string, string]
+): Table[string, seq[seq[int]]] =
+  var opaqueRefs: HashSet[string]
+  for typ in api.types:
+    if typ.opaqueRef:
+      opaqueRefs.incl names[typ.nifSymbol]
+  if opaqueRefs.len == 0:
+    return
+
+  var original: HashSet[RoutineSignature]
+  var candidates: seq[tuple[routine: string, key: RoutineSignature, params: seq[int]]]
+  var occurrences: CountTable[RoutineSignature]
+  for routine in api.procs:
+    if routine.iteratorRoutine:
+      continue
+    let name = routine.name.normalize
+    original.incl (name, params(routine, names, typesOnly = true))
+    var nullable: seq[int]
+    for index, param in routine.params:
+      if not param.defaultExpr.isNil and param.defaultExpr.kind == ndLiteral and
+          param.defaultExpr.value == "nil" and
+          knownTypeExpression(param.typeSymbol, names) in opaqueRefs:
+        nullable.add index
+    for first in 0..<nullable.len:
+      let indices = nullable[first..^1]
+      let key = (name, params(routine, names, nilParams = indices, typesOnly = true))
+      candidates.add (routine.nifSymbol, key, indices)
+      occurrences.inc key
+  for (routine, key, indices) in candidates:
+    if occurrences[key] == 1 and key notin original:
+      result.mgetOrPut(routine, @[]).add indices
 
 proc renderDefault(
     expr: NativeDefault, names: Table[string, string], context: var DefaultRenderContext
@@ -976,18 +1019,14 @@ proc binnySameTypeIdentity(x, y: ptr BinnyTypeInfo): bool =
     result.add generateOpaqueRefHelpers(api, names, api.types)
 
 proc generateRoutineDeclarations*(
-    api: NativeApi, names: Table[string, string], defaultRoutines: openArray[NativeProc] = []
+    api: NativeApi, names: Table[string, string], sharedApi = NativeApi()
 ): string =
   var context: DefaultRenderContext
-  template register(routines: untyped) =
-    for routine in routines:
-      if not routine.mayRaise and not routine.iteratorRoutine and
-          routine.returnTypeSymbol.len > 0:
-        context.eligibleRoutines[routine.nifSymbol] = routine
-  if defaultRoutines.len > 0:
-    register(defaultRoutines)
-  else:
-    register(api.procs)
+  let allRoutines = if sharedApi.procs.len > 0: sharedApi else: api
+  for routine in allRoutines.procs:
+    if not routine.mayRaise and not routine.iteratorRoutine and routine.returnTypeSymbol.len > 0:
+      context.eligibleRoutines[routine.nifSymbol] = routine
+  let nilOverloads = explicitNilOverloads(allRoutines, names)
 
   var defaults = newSeq[seq[string]](api.procs.len)
   for index, routine in api.procs:
@@ -1103,6 +1142,28 @@ proc generateRoutineDeclarations*(
         result.add "    yield " & value & "\n"
         if procInfo.mayRaise:
           result.add "  binnyCheckPendingException()\n"
+
+  for index, routine in api.procs:
+    for positions in nilOverloads.getOrDefault(routine.nifSymbol):
+      # Give each variant one required nil so omission still picks the regular binding.
+      let name = nimIdentifier(routine.name)
+      let formals = params(routine, names, includeDefaults = true, defaults = defaults[index],
+        nilParams = positions)
+      var arguments = routine.params.mapIt(nimIdentifier(it.name))
+      for offset, position in positions:
+        let typeName = nimType(routine.params[position].typeSymbol, names)
+        let defaultValue = "system.default(" & typeName & ")"
+        if offset == 0:
+          arguments[position] = defaultValue
+        else:
+          let argument = arguments[position]
+          arguments[position] = "(when " & argument & " is typeof(nil): " & defaultValue &
+            " else: " & argument & ")"
+      result.add "\nproc " & name & "*(" & formals & ")" & returnDeclaration(routine, names)
+      result.add " {.inline"
+      if routine.discardable:
+        result.add ", discardable"
+      result.add ".} =\n  " & name & "(" & arguments.join(", ") & ")\n"
 
 proc generateNativeModule*(
     api: NativeApi, libraryOverride = "", libraryNameStrdefine = false

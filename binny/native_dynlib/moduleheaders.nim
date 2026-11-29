@@ -153,7 +153,7 @@ proc generateModuleHeaders*(
     content.add generateOpaqueRefHelpers(
       api, routineTypes, groupMembers.opaqueRefs, "binnyRuntime.nativeLibrary"
     )
-    content.add generateRoutineDeclarations(groupApi, routineTypes, api.procs)
+    content.add generateRoutineDeclarations(groupApi, routineTypes, api)
     result.add (group & ".nim", content)
     all.add "import " & importPath(group, output) & "\nexport " & name & "\n"
     for owner in owners:
