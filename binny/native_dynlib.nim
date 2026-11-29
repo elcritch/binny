@@ -3,7 +3,7 @@
 ## The required NIF/BIF reader support is vendored in ``native_dynlib/nif``.
 
 import std/[os, syncio]
-import native_dynlib/[artifacts, bifreader, exportconfig, moduleheaders]
+import native_dynlib/[artifacts, bifreader, exportconfig, moduleheaders, publicdeclarations]
 
 export exportconfig
 
@@ -61,17 +61,29 @@ proc generateNativeBindings*(config: NativeBindingsConfig): string =
     config.exportConfig,
   )
   result = generateNativeModule(api, libraryNameStrdefine = config.libraryNameStrdefine)
+  if config.exportConfig.bindingModules.len == 0:
+    let projections = selectedPublicNativeDeclarations(config.nimcacheDir, config.sourceRoot,
+      config.sourcePath, config.exportConfig)
+    for projection in projections:
+      if projection.owners.len == 0:
+        raise newException(NativeArtifactError,
+          "writeNativeBindings is required for private declaration prerequisites")
+      result.add projection.declaration.body
 
 proc writeNativeBindings*(config: NativeBindingsConfig, outputPath: string): bool =
   ## Writes a generated binding module and returns ``true`` when it changed.
   var files: seq[BindingFile]
-  if config.exportConfig.bindingModules.len == 0:
-    files.add (outputPath, generateNativeBindings(config))
+  let api = readBifNativeApi(config.nimcacheDir, config.sourceRoot, config.sourcePath,
+    config.libraryName, config.exportConfig)
+  let projections = selectedPublicNativeDeclarations(config.nimcacheDir, config.sourceRoot,
+    config.sourcePath, config.exportConfig)
+  if config.exportConfig.bindingModules.len == 0 and projections.len == 0:
+    files.add (outputPath, generateNativeModule(api,
+      libraryNameStrdefine = config.libraryNameStrdefine))
   else:
-    let api = readBifNativeApi(config.nimcacheDir, config.sourceRoot, config.sourcePath,
-      config.libraryName, config.exportConfig)
     files = generateModuleHeaders(api, config.nimcacheDir, config.sourceRoot, outputPath,
-      config.exportConfig.bindingModules, config.libraryNameStrdefine, sourcePath = config.sourcePath)
+      config.exportConfig.bindingModules, config.libraryNameStrdefine,
+      sourcePath = config.sourcePath, projections = projections)
   for (path, content) in files:
     if fileExists(path) and readFile(path) == content:
       continue
