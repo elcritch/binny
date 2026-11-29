@@ -10,6 +10,7 @@ type
   NativeBifError* = object of ValueError
 
   AbiProcEntry = object
+    genericOrigin: string
     nifSymbol: string
     cSymbol: string
     returnTypeSymbol: string
@@ -1200,6 +1201,7 @@ proc parseParamPosition(declaration: Cursor): int =
 
 proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
     layouts: Table[string, AbiTypeEntry]): NativeProc =
+  result.genericOrigin = abi.genericOrigin
   result.name = symbolBase(abi.nifSymbol)
   result.nifSymbol = abi.nifSymbol
   result.cSymbol = abi.cSymbol
@@ -1855,6 +1857,7 @@ proc bifNativeDescription(
 
   for symbol in routines:
     result.procs.add AbiProcEntry(
+      genericOrigin: symbol.genericOrigin,
       nifSymbol: symbol.nifSymbol,
       cSymbol: symbol.cSymbol,
       mayRaise: symbol.mayRaise,

@@ -124,6 +124,27 @@ on Linux and FreeBSD, or `.dll` on Windows. Call
 `nativeBuild.stageNativeDynlib("bin")` to copy the
 library and generate a matching binding module in a distribution directory.
 
+### Generate bindings for individual modules
+
+A producer can request additional import paths in its export configuration.
+
+```json
+{
+  "bindingModules": {
+    "plugin/bindings/app": ["app.nim"],
+    "plugin/bindings/core": ["core.nim"]
+  }
+}
+```
+
+The keys name output modules relative to the generated binding. The source paths
+are relative to the producer's source root. Import each source module in the
+producer. Binny reads its public interface, including re-exports, and projects
+the selected ABI types and routines onto that path. Importing both headers uses
+one library initialization and the same type and overload declarations.
+Staging the library also generates these modules. Distribute the generated
+directory tree alongside the library.
+
 ### Propagate exceptions
 
 When a selected procedure has inferred or explicit exception effects, Binny can

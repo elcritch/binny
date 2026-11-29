@@ -37,7 +37,7 @@ type
     overloadParameters: seq[string]
     genericArguments: seq[string]
     genericSources: seq[string]
-    genericOrigin: string
+    genericOrigin*: string
     genericArgumentSelectors: seq[string]
     genericCompilerArgumentSelectors: seq[string]
     genericSignature: string

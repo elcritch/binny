@@ -101,6 +101,7 @@ type
     hiddenLengthCount*: int
 
   NativeProc* = object
+    genericOrigin*: string
     name*: string
     nifSymbol*: string
     cSymbol*: string
