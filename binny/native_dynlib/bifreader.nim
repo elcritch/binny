@@ -1629,7 +1629,7 @@ proc shouldSkipReferencedType(
   let layout = layouts[symbol]
   let usableUnknownLayout =
     layout.kind in ["alias", "openarray", "varargs", "sequence", "set", "uncheckedarray"] or
-    layout.kind in ["pointer", "ref"] and layout.elementTypeSymbol.len > 0 or
+    layout.kind in ["distinct", "pointer", "ref"] and layout.elementTypeSymbol.len > 0 or
     layout.kind == "range" and layout.rangeLow.len > 0 and layout.rangeHigh.len > 0 or
     layout.kind == "proc" and layout.procInfo.nifSymbol.len > 0 or
     layout.kind == "array" and (
@@ -2586,7 +2586,7 @@ proc buildNativeApi(
       layout.elementTypeSymbol.len > 0 or layout.kind in [
         "alias", "openarray", "varargs", "sequence", "set", "uncheckedarray"
       ] or layout.kind in ["object", "tuple"] and layout.record.len > 0 or
-      layout.kind in ["pointer", "ref"] and layout.elementTypeSymbol.len > 0 or
+      layout.kind in ["distinct", "pointer", "ref"] and layout.elementTypeSymbol.len > 0 or
       layout.kind == "range" and layout.rangeLow.len > 0 and layout.rangeHigh.len > 0 or
       layout.kind == "proc" and layout.procInfo.nifSymbol.len > 0
     ) and layout.kind.isMaterializedKind and layout.typeSymbol in requiredTypes and
