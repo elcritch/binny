@@ -46,8 +46,14 @@ type
     path*: string
     sources*: seq[string]
 
+  NativeDeclarationSelector* = object
+    ## Excludes a registered declaration from projection. An empty
+    ## bindingModule applies across the generated public interfaces.
+    name*, source*, bindingModule*: string
+
   NativeExportConfig* = object
     bindingModules*: seq[NativeBindingModule]
+    excludeDeclarations*: seq[NativeDeclarationSelector]
     ## When non-empty, only matching public procedures become exports.
     includeProcs*: seq[NativeProcSelector]
     ## Public procedures removed from the native export surface.
@@ -107,6 +113,13 @@ func importDefault*(name, source, module: string): NativeDefaultImport =
     name: name, source: source.replace('\\', '/'), module: module.replace('\\', '/')
   )
 
+func excludeDeclaration*(name: string, source = "", bindingModule = ""):
+    NativeDeclarationSelector =
+  ## Selects an automatic declaration by its source-relative name and facade.
+  NativeDeclarationSelector(
+    name: name, source: source.replace('\\', '/'), bindingModule: bindingModule
+  )
+
 proc validateSelector(selector: NativeProcSelector, description: string) =
   if selector.name.len == 0:
     fail(description & " has an empty procedure name")
@@ -160,6 +173,10 @@ proc validateNativeExportConfig*(config: NativeExportConfig) =
     selector.validateSelector("native export exclusion")
   for selector in config.includeProcs:
     selector.validateSelector("native export inclusion")
+  for selector in config.excludeDeclarations:
+    validateSelector(includeProc(selector.name, selector.source), "native declaration exclusion")
+    if selector.bindingModule.len > 0 and selector.bindingModule.normalize notin paths:
+      fail("unknown binding module in native declaration exclusion: " & selector.bindingModule)
   for index, typeImport in config.typeImports:
     typeImport.validateTypeImport("native type import[" & $index & "]")
   for index, defaultImport in config.defaultImports:
@@ -182,9 +199,11 @@ proc initNativeExportConfig*(
     forbidExceptions = defaultForbidExceptions,
     bindingModules: openArray[NativeBindingModule] = [],
     defaultImports: openArray[NativeDefaultImport] = [],
+    excludeDeclarations: openArray[NativeDeclarationSelector] = [],
 ): NativeExportConfig =
   ## Creates a validated native export configuration.
   result.bindingModules = @bindingModules
+  result.excludeDeclarations = @excludeDeclarations
   result.excludeProcs = @excludeProcs
   result.includeProcs = @includeProcs
   result.requireMatches = requireMatches
@@ -301,7 +320,7 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
   root.requireObject("native export config")
   root.rejectUnknownFields(
     ["includeProcs", "excludeProcs", "requireMatches", "typeImports", "opaqueTypes",
-      "bindingModules", "defaultImports"],
+      "bindingModules", "defaultImports", "excludeDeclarations"],
     "native export config",
   )
 
@@ -326,6 +345,24 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
     if root["requireMatches"].kind != JBool:
       fail("native export config requireMatches must be a boolean")
     requireMatches = root["requireMatches"].getBool
+
+  var declarationSelectors: seq[NativeDeclarationSelector]
+  if root.hasKey("excludeDeclarations"):
+    let items = root["excludeDeclarations"]
+    if items.kind != JArray:
+      fail("native export config excludeDeclarations must be an array")
+    for item in items:
+      let description = "excludeDeclarations[" & $declarationSelectors.len & "]"
+      item.requireObject(description)
+      item.rejectUnknownFields(["name", "source", "bindingModule"], description)
+      for key in ["name", "source", "bindingModule"]:
+        if (item.hasKey(key) and item[key].kind != JString) or
+            (key == "name" and not item.hasKey(key)):
+          fail(description & "." & key & " must be a string")
+      declarationSelectors.add excludeDeclaration(
+        item["name"].getStr, item.getOrDefault("source").getStr,
+        item.getOrDefault("bindingModule").getStr
+      )
 
   var typeImports: seq[NativeTypeImport]
   if root.hasKey("typeImports"):
@@ -381,5 +418,6 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
 
   result = initNativeExportConfig(
     selectors, requireMatches, includeSelectors, typeImports, opaqueTypes,
-    bindingModules = bindingModules, defaultImports = defaultImports
+    bindingModules = bindingModules, defaultImports = defaultImports,
+    excludeDeclarations = declarationSelectors
   )

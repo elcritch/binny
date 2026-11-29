@@ -3,6 +3,7 @@ import ./nif/[bif, nifcoreparse, nifqueries]
 import exportconfig
 import genericexports
 import model
+import publicdeclarations
 import staticlib
 import "$nim"/compiler/[astdef, idents]
 
@@ -2220,6 +2221,7 @@ proc buildNativeApi(
     opaqueExports: openArray[NativeOpaqueExport],
     sourceRoot: string,
     defaultImports: openArray[NativeDefaultImport],
+    projections: openArray[PublicNativeProjection],
 ): NativeApi =
   var description = sourceDescription
   result.libraryName = description.libraryName
@@ -2261,6 +2263,11 @@ proc buildNativeApi(
   var skipSystemModuleTypeSymbols: Table[string, bool]
   var stdContainerModules: Table[string, string]
   var signatureTypeSymbols: Table[string, bool]
+  # Projected client declarations can use types absent from native routines.
+  # Retain their compiler identities and follow the same ABI layout closure.
+  for projection in projections:
+    for symbol in projection.declaration.typeSymbols:
+      signatureTypeSymbols[symbol] = true
   for item in description.procs:
     if item.returnTypeSymbol.len > 0:
       signatureTypeSymbols[item.returnTypeSymbol] = true
@@ -2965,6 +2972,7 @@ proc readBifNativeApi*(
     selectedTypes.filterIt(not it.subclassable),
     sourceRoot,
     exportConfig.defaultImports,
+    selectedPublicNativeDeclarations(nimcacheDir, sourceRoot, sourcePath, exportConfig),
   )
   for shared in selectedTypes:
     if not shared.subclassable: continue

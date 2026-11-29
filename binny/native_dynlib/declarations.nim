@@ -15,8 +15,8 @@ macro registerNativeNim*(symbol: typed, body: untyped): untyped =
     symbol.expectKind nnkSym
     registeredDeclarations[symbol.signatureHash] = newLit(body.repr)
 
-macro emitPublicNativeNim(body: untyped, symbol: typed, requirements: varargs[typed]): untyped =
-  when defined(binnyNativeDynlibProducer):
+when defined(binnyNativeDynlibProducer):
+  macro emitPublicNativeNim(body: untyped, symbol: typed, requirements: varargs[typed]): untyped =
     symbol.expectKind nnkSym
     let metadata = genSym(nskTemplate, publicNativeNimPrefix)
     let dependencies = newNimNode(nnkTupleConstr)
