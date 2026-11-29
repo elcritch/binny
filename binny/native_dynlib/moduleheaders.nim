@@ -49,9 +49,11 @@ proc generateModuleHeaders*(
     modules: seq[NativeBindingModule], libraryNameStrdefine: bool
 ): seq[BindingFile] =
   let
-    output = absolutePath(outputPath)
+    output = normalizedPath(absolutePath(outputPath))
     root = output.parentDir
     parts = root / (output.splitFile.name & "_parts")
+    outputKey = output.toLowerAscii
+    partsPrefix = parts.toLowerAscii & DirSep
     runtime = parts / "runtime"
     names = typeNames(api)
     interfaces = moduleInterfaces(nimcacheDir, sourceRoot, modules)
@@ -66,7 +68,8 @@ proc generateModuleHeaders*(
 
   for i, header in modules:
     let file = root / (header.path & ".nim")
-    if file == output or file.startsWith(parts & DirSep):
+    let fileKey = file.toLowerAscii
+    if fileKey == outputKey or fileKey.startsWith(partsPrefix):
       raise newException(NativeArtifactError, "binding module overlaps generated ABI: " & header.path)
     var content = generatedHeader & "import " & importPath(runtime, file) & " as binnyRuntime\n"
     var types: HashSet[string]

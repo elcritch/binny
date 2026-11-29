@@ -112,6 +112,16 @@ void copy_u1__OOZOOZOOZdepZcommon(void) {}
       linkNativeDynlib(publicArchive, library, exportsFile, initSymbol, linkerArgs = linkerArgs)
       let bindingConfig = initBifNativeBindingsConfig(source, cache, library, application, config)
       discard bindingConfig.writeNativeBindings(bindings)
+      if rebuild == 0:
+        let runtime = temporary / "direct_abi_parts/runtime.nim"
+        let original = runtime.readFile()
+        var conflicting = bindingConfig
+        conflicting.exportConfig.bindingModules.add NativeBindingModule(
+          path: "Direct_Abi_Parts/runtime", sources: @["producer.nim"],
+        )
+        doAssertRaises ValueError:
+          discard conflicting.writeNativeBindings(bindings)
+        doAssert runtime.readFile() == original
       writeFile(consumer, """
 import direct_abi
 from headers/images import nil
