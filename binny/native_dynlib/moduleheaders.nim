@@ -120,7 +120,8 @@ proc generateModuleHeaders*(
           importedTypes.incl (typ.importModule, nimIdentifier(typ.name))
         continue
       let runtimeName = names.getOrDefault(typ.nifSymbol)
-      if runtimeName.len == 0 or typ.nifSymbol == typ.typeId or '[' in runtimeName:
+      if runtimeName.len == 0 or (typ.nifSymbol == typ.typeId and typ.kind != ntAlias) or
+          '[' in runtimeName:
         continue
       types.incl (nimIdentifier(typ.name), runtimeName)
     var nameCounts: CountTable[string]

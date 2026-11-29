@@ -22,6 +22,10 @@
     {
       "name": "Hidden",
       "source": "producer.nim"
+    },
+    {
+      "name": "NativeTextStorage",
+      "source": "../contracts_a.nim"
     }
   ]
 }

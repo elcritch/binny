@@ -119,6 +119,8 @@ doAssert repeated.projectedContract() == 42
 doAssert contracts_b.projectedContract() == 73
 doAssert subtypes_abi.projectedContract() == 42
 doAssert contracts_a.projectedScoped() == 3
+doAssert projectedLevel(ContractLevel(5)) == 5
+doAssert projectedAttributed(default(ContractAttributedString)) == sizeof(pointer)
 static:
   doAssert not declared(contracts_a.parentDescription)
   doAssert not declared(subtypes_abi.parentDescription)

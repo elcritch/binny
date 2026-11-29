@@ -2374,7 +2374,7 @@ proc buildNativeApi(
     ordinary_imports, layouts, description.modules, nimcacheDir, sourceRoot
   )
   var opaqueTypes = importedTypeSymbols(result, layouts)
-  var selectedOpaqueTypes: Table[string, bool]
+  var selectedOpaqueTypes: Table[string, string]
   var hiddenOpaqueDependencies: Table[string, bool]
   var pointerSize = -1'i64
   var pointerAlignment = -1'i64
@@ -2626,10 +2626,10 @@ proc buildNativeApi(
       typ.baseTypeSymbol = ""
       typ.elementTypeSymbol = ""
       opaqueTypes[typ.typeId] = true
-      selectedOpaqueTypes[typ.typeId] = true
+      selectedOpaqueTypes[typ.typeId] = typ.nifSymbol
       for symbol in chain:
         opaqueTypes[symbol] = true
-        selectedOpaqueTypes[symbol] = true
+        selectedOpaqueTypes[symbol] = typ.nifSymbol
         if symbol != typ.typeId and symbol notin typ.equivalentTypeSymbols:
           typ.equivalentTypeSymbols.add symbol
       found = true
@@ -2671,6 +2671,13 @@ proc buildNativeApi(
   # Source aliases can name an already public dependency record. Retain the
   # selected opaque declaration as the canonical representation of that ABI ID,
   # rather than also exposing the original record under a second name.
+  for typ in result.types.mitems:
+    if typ.kind == ntAlias and typ.nifSymbol in signatureTypeSymbols and
+        typ.typeId in selectedOpaqueTypes and not typ.opaque:
+      # Contract source can refer to an alias after ABI canonicalization has
+      # absorbed its compiler type ID into the opaque declaration.
+      typ.elementTypeSymbol = selectedOpaqueTypes[typ.typeId]
+      typ.typeId = typ.nifSymbol
   result.types = result.types.filterIt(it.opaque or it.typeId notin selectedOpaqueTypes)
   # The standard library supplies these generic layouts. Their arguments
   # remain ABI dependencies, but their private storage declarations do not.

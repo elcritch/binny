@@ -7,6 +7,10 @@ type
     part*: ContractPart
   PrivatePayload* = object
     hidden*: int
+  ContractLevel* = int8
+  NativeTextStorage* = ref object
+    text: string
+  ContractAttributedString* = NativeTextStorage
 
 let
   parentContract* = "parent"
@@ -19,9 +23,12 @@ let
 registerPublicNativeNim(parentContract):
   template parentDescription*(): int = 17
 
-registerPublicNativeNim(contract, parentContract, seq[ContractPayload]):
+registerPublicNativeNim(contract, parentContract, seq[ContractPayload], ContractLevel,
+    ContractAttributedString):
   template projectedContract*(): int =
     ContractPayload(part: ContractPart(number: 25)).part.number + parentDescription()
+  template projectedLevel*(value: ContractLevel): int = int(value)
+  template projectedAttributed*(value: ContractAttributedString): int = sizeof(value)
 
 registerPublicNativeNim(exceptedContract):
   template projectedExcepted*(): int = 1
