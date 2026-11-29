@@ -773,7 +773,11 @@ proc params(
         else:
           declaration.add param.defaultValue
       elif index < defaults.len and defaults[index].len > 0:
-        declaration.add " = " & defaults[index]
+        if defaults[index] == "nil":
+          # An opaque reference's nil converter may live in another header.
+          declaration.add " = system.default(" & typeName & ")"
+        else:
+          declaration.add " = " & defaults[index]
     parts.add declaration
   result = parts.join("; ")
 

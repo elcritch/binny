@@ -53,8 +53,9 @@ proc `=dup`(source: DrawingState): DrawingState {.error.}
 proc newButton*(caption: string): Button =
   Button(caption: caption, lease: newLease())
 
-proc widgetCaption*(widget: Widget): string =
-  widget.caption
+proc widgetCaption*(widget: Widget = nil): string =
+  if widget != nil:
+    result = widget.caption
 
 proc buttonLeaseLabel*(button: Button): string =
   button.lease.label

@@ -97,6 +97,7 @@ button = nil
 doAssert button.isNil and button == default(Button)
 doAssert not widgets.isNil(owner)
 doAssert widgetCaption(owner) == "Run"
+doAssert widgetCaption() == ""
 """)
     discard run(base & @["-r", consumer])
   block:
