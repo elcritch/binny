@@ -79,6 +79,8 @@ type
     imported*: bool
     ## True when an explicitly imported type should be re-exported.
     exported*: bool
+    ## A private source type needed by a projected contract signature.
+    privateContractType*: bool
     ## Signature for anonymous proc types. These are rendered inline instead
     ## of emitted as standalone declarations.
     procInfo*: NativeProc

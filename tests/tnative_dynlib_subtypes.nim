@@ -121,6 +121,8 @@ doAssert subtypes_abi.projectedContract() == 42
 doAssert contracts_a.projectedScoped() == 3
 doAssert projectedLevel(ContractLevel(5)) == 5
 doAssert projectedAttributed(default(ContractAttributedString)) == sizeof(pointer)
+doAssert projectedKind() == 1
+doAssert subtypes_abi.projectedKind() == 1
 static:
   doAssert not declared(contracts_a.parentDescription)
   doAssert not declared(subtypes_abi.parentDescription)
@@ -129,6 +131,10 @@ static:
   doAssert not declared(split_abi.projectedSkipped)
   doAssert not declared(contracts_a.projectedPrivate)
   doAssert not declared(split_abi.PrivatePayload)
+  doAssert not declared(contracts_a.PrivateKind)
+  doAssert not declared(split_abi.PrivateKind)
+  doAssert not declared(subtypes_abi.PrivateKind)
+  doAssert not declared(split_abi.pkSecond)
   doAssert not declared(repeated.projectedScoped)
 """)
   discard run(base & @["-r", contractConsumer])

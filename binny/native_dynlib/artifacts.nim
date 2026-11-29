@@ -500,25 +500,28 @@ proc generateTuple(
     result.add "    " & nimIdentifier(part.field.name) & ": " &
       nimType(part.field.typeSymbol, names) & "\n"
 
-proc generateTypes(api: NativeApi, names: Table[string, string]): string =
-  let types = api.types.filterIt(
-      not it.isBuiltinType and not it.imported and
-      it.kind notin {ntImportedGeneric, ntOpenArray, ntVarargs, ntProc} and
-      not it.isAnonymousGenericType
-  )
+func isStandaloneTypeDeclaration*(typ: NativeType): bool =
+  not typ.isBuiltinType and not typ.imported and
+    typ.kind notin {ntImportedGeneric, ntOpenArray, ntVarargs, ntProc} and
+    not typ.isAnonymousGenericType
+
+proc generateTypes(api: NativeApi, names: Table[string, string],
+    exportPrivateContractTypes: bool): string =
+  let types = api.types.filterIt(it.isStandaloneTypeDeclaration)
   if types.len == 0:
     return
   result.add "type\n"
   # Case discriminants and their selectors need complete enum declarations,
   # even though other fields can refer forward within the same type section.
   for typ in types.filterIt(it.kind == ntEnum) & types.filterIt(it.kind != ntEnum):
+    let exportMark = if typ.privateContractType and not exportPrivateContractTypes: "" else: "*"
     if typ.opaqueRootRef:
-      result.add "  " & names[typ.nifSymbol] & "* = distinct system.RootRef\n"
+      result.add "  " & names[typ.nifSymbol] & exportMark & " = distinct system.RootRef\n"
       continue
     if typ.opaqueRef:
-      result.add "  " & names[typ.nifSymbol] & "* = distinct pointer\n"
+      result.add "  " & names[typ.nifSymbol] & exportMark & " = distinct pointer\n"
       continue
-    result.add "  " & names[typ.nifSymbol] & "*"
+    result.add "  " & names[typ.nifSymbol] & exportMark
     var pragmas: seq[string] = @[]
     if typ.inheritable:
       pragmas.add "inheritable"
@@ -902,6 +905,7 @@ proc bindingImports*(api: NativeApi): seq[string] =
 proc generateBindingRuntime*(
     api: NativeApi, libraryOverride = "", libraryNameStrdefine = false,
     includeOpaqueRefHelpers = true,
+    exportPrivateContractTypes = false,
 ): string =
   let
     names = typeNames(api)
@@ -917,7 +921,7 @@ proc generateBindingRuntime*(
   let aliases = importAliases(api)
   var exportedTypes: seq[string]
   for typ in api.types:
-    if typ.imported and typ.exported:
+    if typ.imported and typ.exported and not typ.privateContractType:
       let moduleName = aliases[typ.importModule]
       let exportedType = moduleName & "." & nimIdentifier(typ.name)
       if exportedType notin exportedTypes:
@@ -930,7 +934,7 @@ proc generateBindingRuntime*(
   if libraryNameStrdefine:
     result.add " {.strdefine.}"
   result.add " = " & libraryName.escape & "\n\n"
-  result.add generateTypes(api, names)
+  result.add generateTypes(api, names, exportPrivateContractTypes)
   result.add generateStaticChecks(api, names)
   result.add "proc nativeNimMain() {.cdecl, importc: " & api.initSymbol.escape &
     ", dynlib: nativeLibrary.}\n\n"

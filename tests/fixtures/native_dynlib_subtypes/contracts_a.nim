@@ -11,6 +11,8 @@ type
   NativeTextStorage* = ref object
     text: string
   ContractAttributedString* = NativeTextStorage
+  PrivateKind = enum
+    pkFirst, pkSecond
 
 let
   parentContract* = "parent"
@@ -24,11 +26,12 @@ registerPublicNativeNim(parentContract):
   template parentDescription*(): int = 17
 
 registerPublicNativeNim(contract, parentContract, seq[ContractPayload], ContractLevel,
-    ContractAttributedString):
+    ContractAttributedString, PrivateKind):
   template projectedContract*(): int =
     ContractPayload(part: ContractPart(number: 25)).part.number + parentDescription()
   template projectedLevel*(value: ContractLevel): int = int(value)
   template projectedAttributed*(value: ContractAttributedString): int = sizeof(value)
+  template projectedKind*(): int = ord(PrivateKind.pkSecond)
 
 registerPublicNativeNim(exceptedContract):
   template projectedExcepted*(): int = 1

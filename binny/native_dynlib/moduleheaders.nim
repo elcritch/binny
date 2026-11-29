@@ -96,9 +96,19 @@ proc generateModuleHeaders*(
     imports = bindingImports(api)
 
   result.add (runtime & ".nim", generateBindingRuntime(api,
-    libraryNameStrdefine = libraryNameStrdefine, includeOpaqueRefHelpers = false))
+    libraryNameStrdefine = libraryNameStrdefine, includeOpaqueRefHelpers = false,
+    exportPrivateContractTypes = true))
+  var hiddenTypes: HashSet[string]
+  for typ in api.types:
+    if typ.privateContractType and typ.isStandaloneTypeDeclaration:
+      hiddenTypes.incl names[typ.nifSymbol]
+      for member in typ.enumValues:
+        hiddenTypes.incl nimIdentifier(member.name)
+  let runtimeExports = if hiddenTypes.len == 0: "export binnyRuntime\n"
+    else: "export binnyRuntime except " & sorted(toSeq(hiddenTypes)).join(", ") & "\n"
   var
-    all = generatedHeader & "import " & importPath(runtime, output) & " as binnyRuntime\nexport binnyRuntime\n"
+    all = generatedHeader & "import " & importPath(runtime, output) &
+      " as binnyRuntime\n" & runtimeExports
     headers: seq[BindingFile]
     groups: OrderedTable[seq[int], RoutineGroup]
     routineImports = newSeq[seq[string]](max(1, modules.len))
@@ -113,6 +123,8 @@ proc generateModuleHeaders*(
     var types: HashSet[tuple[name, runtimeName: string]]
     var importedTypes: HashSet[tuple[path, name: string]]
     for typ in api.types:
+      if typ.privateContractType:
+        continue
       if typ.nifSymbol notin interfaces[i] and typ.genericOrigin notin interfaces[i]:
         continue
       if typ.imported:
@@ -204,7 +216,8 @@ proc generateModuleHeaders*(
     for name in sorted(toSeq(availableRoutines)):
       content.add "import ./" & name & "\n"
     for typ in api.types:
-      if typ.imported and not typ.exported and typ.importModule.len > 0 and
+      if typ.imported and (not typ.exported or typ.privateContractType) and
+          typ.importModule.len > 0 and
           (typ.nifSymbol in declaration.typeSymbols or
            typ.equivalentTypeSymbols.anyIt(it in declaration.typeSymbols)):
         content.add "from " & typ.importModule & " import " & nimIdentifier(typ.name) & "\n"
