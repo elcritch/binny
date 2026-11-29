@@ -1,5 +1,6 @@
 import subtypes_abi
-from types import Token, number
+from types import Token, nilQueries, number
+type ConsumerProtocol = ref object of ExternalBase
 type ConsumerChild = ref object of Base
   child: string
   extra: Token
@@ -15,6 +16,9 @@ proc exercise() =
     doAssert isProducer(prod)
     doAssert name(prod) == "base"
     doAssert ProducerChild(prod).data == "child"
+    block:
+      let child: Base = roundtripChild(ProducerChild(prod))
+      doAssert child of ProducerChild
     hold(prod)
     prod = nil
     doAssert baseCount == 0 and childCount == 0
@@ -50,6 +54,7 @@ proc exercise() =
     doAssert baseCount == 1 and childCount == 1
 
 exercise()
+doAssert not ConsumerProtocol().isNil
 
 block:
   var empty: Base
@@ -65,8 +70,10 @@ block:
   doAssert not (Base(nil) of Hidden)
   doAssert toOpaque(Base(nil), Hidden).isNil
   block:
+    let before = nilQueries
     let roundtripHidden = toOpaque(base, Hidden)
     doAssert not roundtripHidden.isNil
+    doAssert nilQueries == before
   try:
     discard toOpaque(Base(ConsumerChild()), Hidden)
     doAssert false

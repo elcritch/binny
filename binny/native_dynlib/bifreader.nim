@@ -1871,6 +1871,55 @@ proc bifNativeDescription(
       status: if hook.forbidden: nhForbidden else: nhCustom,
     )
 
+proc applyTypeImport(
+    typ: var NativeType, typeImport: NativeTypeImport, layouts: Table[string, AbiTypeEntry]
+) =
+  if typ.importModule.len > 0 and typ.importModule != typeImport.module:
+    fail(
+      "native type import " & typeImport.name & " conflicts with module " &
+        typ.importModule
+    )
+  typ.importModule = typeImport.module
+  typ.imported = true
+  typ.sharedRootRef = typeImport.subclassable
+  typ.exported = typeImport.exported
+
+  var equivalents: Table[string, bool]
+  let imported_kind = layouts.getOrDefault(typ.typeId).kind
+  equivalents[typ.typeId] = true
+  for symbol in typ.equivalentTypeSymbols:
+    equivalents[symbol] = true
+  for layout in layouts.values:
+    if layout.semanticTypeSymbol == typ.nifSymbol and
+        layout.kind == imported_kind:
+      equivalents[layout.typeSymbol] = true
+
+  # Generic aliases can receive new type IDs in importing modules. The
+  # compiler's nominal symbol and realized body identify them, not their
+  # spelling or a coincidentally matching object layout.
+  var changed = true
+  while changed:
+    changed = false
+    for layout in layouts.values:
+      let target = if layout.kind == "alias": layout.elementTypeSymbol
+                   else: layout.instantiatedTypeSymbol
+      if target.len == 0:
+        continue
+      if layout.typeSymbol in equivalents and
+          target notin equivalents:
+        equivalents[target] = true
+        changed = true
+      elif target in equivalents and
+          layout.typeSymbol notin equivalents:
+        equivalents[layout.typeSymbol] = true
+        changed = true
+  var symbols: seq[string]
+  for symbol in equivalents.keys:
+    if symbol != typ.typeId:
+      symbols.add symbol
+  symbols.sort()
+  typ.equivalentTypeSymbols = symbols
+
 proc applyTypeImports(
     api: var NativeApi, typeImports: openArray[NativeTypeImport],
     layouts: Table[string, AbiTypeEntry],
@@ -1901,53 +1950,7 @@ proc applyTypeImports(
         "native type import " & typeImport.name &
           " was not found in the generated native ABI"
       )
-    if api.types[matchingIndex].importModule.len > 0 and
-        api.types[matchingIndex].importModule != typeImport.module:
-      fail(
-        "native type import " & typeImport.name & " conflicts with module " &
-          api.types[matchingIndex].importModule
-      )
-    api.types[matchingIndex].importModule = typeImport.module
-    api.types[matchingIndex].imported = true
-    api.types[matchingIndex].sharedRootRef = typeImport.subclassable
-    api.types[matchingIndex].exported = typeImport.exported
-
-    var equivalents: Table[string, bool]
-    let imported_type = api.types[matchingIndex]
-    let imported_kind = layouts.getOrDefault(imported_type.typeId).kind
-    equivalents[imported_type.typeId] = true
-    for symbol in imported_type.equivalentTypeSymbols:
-      equivalents[symbol] = true
-    for layout in layouts.values:
-      if layout.semanticTypeSymbol == imported_type.nifSymbol and
-          layout.kind == imported_kind:
-        equivalents[layout.typeSymbol] = true
-
-    # Generic aliases can receive new type IDs in importing modules. The
-    # compiler's nominal symbol and realized body identify them, not their
-    # spelling or a coincidentally matching object layout.
-    var changed = true
-    while changed:
-      changed = false
-      for layout in layouts.values:
-        let target = if layout.kind == "alias": layout.elementTypeSymbol
-                     else: layout.instantiatedTypeSymbol
-        if target.len == 0:
-          continue
-        if layout.typeSymbol in equivalents and
-            target notin equivalents:
-          equivalents[target] = true
-          changed = true
-        elif target in equivalents and
-            layout.typeSymbol notin equivalents:
-          equivalents[layout.typeSymbol] = true
-          changed = true
-    var symbols: seq[string]
-    for symbol in equivalents.keys:
-      if symbol != imported_type.typeId:
-        symbols.add symbol
-    symbols.sort()
-    api.types[matchingIndex].equivalentTypeSymbols = symbols
+    api.types[matchingIndex].applyTypeImport(typeImport, layouts)
 
 proc configuredGenericImports(
     imports: openArray[NativeTypeImport],
@@ -2023,6 +2026,30 @@ proc importedTypeSymbols(
   for layout in layouts.values:
     if layout.kind == "ref" and layout.elementTypeSymbol in result:
       result[layout.typeSymbol] = true
+
+func objectPayload(symbol: string, layouts: Table[string, AbiTypeEntry]): string =
+  var current = symbol
+  var seen: seq[string]
+  var dereferenced = false
+  while current in layouts and current notin seen:
+    seen.add current
+    let layout = layouts[current]
+    case layout.kind
+    of "object": return current
+    of "ref":
+      if dereferenced: return ""
+      dereferenced = true
+    of "alias": discard
+    else: return ""
+    current = layout.elementTypeSymbol
+
+iterator objectAncestors(payload: string, layouts: Table[string, AbiTypeEntry]): string =
+  var current = payload
+  var seen: seq[string]
+  while current.len > 0 and current notin seen:
+    seen.add current
+    current = objectPayload(layouts[current].baseTypeSymbol, layouts)
+    if current.len > 0: yield current
 
 proc buildNativeApi(
     nimcacheDir, bifPath: string,
@@ -2433,22 +2460,30 @@ proc buildNativeApi(
       found = true
     if not found:
       fail("opaque type is absent from native ABI: " & opaque.typeName)
-  # Match opaque descendant payloads to the original shared base declarations.
-  var sharedRefPayloads: Table[string, string]
+  var sharedRefPayloads: Table[string, tuple[symbol, module: string]]
   for shared in result.types:
-    if not shared.sharedRootRef:
-      continue
-    var symbol = shared.typeId
-    var seen: seq[string]
-    while symbol in layouts and symbol notin seen:
-      seen.add symbol
-      let layout = layouts[symbol]
-      if layout.kind in ["alias", "ref"]:
-        symbol = layout.elementTypeSymbol
-      else:
-        if layout.kind == "object":
-          sharedRefPayloads[symbol] = shared.nifSymbol
-        break
+    if shared.sharedRootRef:
+      let payload = objectPayload(shared.typeId, layouts)
+      if payload.len > 0:
+        sharedRefPayloads[payload] = (shared.nifSymbol, shared.importModule)
+  # A second declaration of a producer child has a different Nim RTTI token.
+  # Children declared alongside the shared base can reuse the same import path.
+  if sharedRefPayloads.len > 0:
+    var inferred = false
+    for typ in result.types.mitems:
+      if typ.imported or typ.opaque: continue
+      let payload = objectPayload(typ.typeId, layouts)
+      if payload in opaqueRefPayloads: continue
+      for ancestor in objectAncestors(payload, layouts):
+        if ancestor in opaqueRefPayloads: break
+        let base = sharedRefPayloads.getOrDefault(ancestor)
+        if base.symbol.len > 0 and symbolModule(base.symbol) == symbolModule(typ.nifSymbol):
+          typ.applyTypeImport(importType(typ.name, base.module), layouts)
+          inferred = true
+          break
+    if inferred:
+      for symbol in importedTypeSymbols(result, layouts).keys:
+        opaqueTypes[symbol] = true
   for typ in result.types.mitems:
     if typ.opaqueRootRef:
       var ancestors: seq[string]
@@ -2456,7 +2491,7 @@ proc buildNativeApi(
         if payload in opaqueRefPayloads:
           ancestors.add opaqueRefPayloads[payload]
         elif payload in sharedRefPayloads:
-          ancestors.add sharedRefPayloads[payload]
+          ancestors.add sharedRefPayloads[payload].symbol
       typ.opaqueAncestors = ancestors
   # Source aliases can name an already public dependency record. Retain the
   # selected opaque declaration as the canonical representation of that ABI ID,
@@ -2532,7 +2567,7 @@ proc buildNativeApi(
     let isMaterializedSemanticType =
       typ.kind != ntAlias and moduleIdentity in applicationModules and
       (typ.opaque or typ.typeId notin hiddenOpaqueDependencies)
-    if typ.opaqueRootRef or isSignatureType or isMaterializedSemanticType:
+    if typ.opaqueRootRef or typ.sharedRootRef or isSignatureType or isMaterializedSemanticType:
       if moduleIdentity.len > 0 and moduleIdentity in skipSystemModuleTypeSymbols:
         continue
       collectReferencedType(
@@ -2635,14 +2670,6 @@ proc buildNativeApi(
         result.types.add typeFromLayout(layout)
       represented[layout.typeSymbol] = true
 
-  # An opaque descendant exposes conversions to its shared bases even when no
-  # exported routine mentions the base directly.
-  for typ in result.types:
-    if typ.sharedRootRef and result.types.anyIt(
-        it.opaqueRootRef and typ.nifSymbol in it.opaqueAncestors):
-      requiredTypes[typ.typeId] = true
-      requiredTypes[typ.nifSymbol] = true
-
   var publicTypes: seq[NativeType]
   for typ in result.types:
     var required = typ.typeId in requiredTypes or typ.nifSymbol in requiredTypes
@@ -2653,26 +2680,25 @@ proc buildNativeApi(
     if required:
       publicTypes.add typ
   result.types = publicTypes
-  if opaqueRefPayloads.len > 0:
+  if opaqueRefPayloads.len > 0 or sharedRefPayloads.len > 0:
     for typ in publicTypes:
-      if typ.opaque or typ.imported:
+      if typ.opaque or typ.imported or typ.typeId in opaqueTypes:
         continue
       # A concrete derived record needs the base payload's physical layout.
       # A private intermediate reachable only through opaque refs is never
       # emitted, so only check types retained for the consumer.
-      var ancestor = typ.baseTypeSymbol
-      var seen: seq[string]
-      while ancestor in layouts and ancestor notin seen:
+      let payload = objectPayload(typ.typeId, layouts)
+      for ancestor in objectAncestors(payload, layouts):
         if ancestor in opaqueRefPayloads:
           fail(
             "concrete type " & typ.name & " inherits from opaque " &
             symbolBase(opaqueRefPayloads[ancestor]) &
             ". Select the derived reference in opaqueTypes."
           )
-        seen.add ancestor
-        let base = layouts[ancestor]
-        ancestor = if base.kind in ["alias", "ref"]: base.elementTypeSymbol
-                   else: base.baseTypeSymbol
+        if ancestor in sharedRefPayloads:
+          fail("concrete type " & typ.name & " inherits from shared " &
+            symbolBase(sharedRefPayloads[ancestor].symbol) &
+            ". Select its original declaration in typeImports or its reference in opaqueTypes.")
   # Anonymous ref objects need the compiler's ``tyRef`` symbol mapped to
   # their payload declaration. Keep named ref objects as the canonical type;
   # mapping their ref symbol to a second declaration would replace that name.
@@ -2733,16 +2759,19 @@ proc readBifNativeApi*(
   let description = bifNativeDescription(
     nimcacheDir, sourceRoot, libraryName, initSymbol, routines, hooks
   )
+  let selectedTypes = compiledOpaqueExports(
+    nimcacheDir, sourceRoot, sourcePath, exportConfig, includeShared = true
+  )
   result = buildNativeApi(
     nimcacheDir,
     bifPath,
     description,
     exportConfig.typeImports,
-    compiledOpaqueExports(nimcacheDir, sourceRoot, sourcePath, exportConfig),
+    selectedTypes.filterIt(not it.subclassable),
     sourceRoot,
   )
-  for shared in compiledOpaqueExports(
-      nimcacheDir, sourceRoot, sourcePath, exportConfig.sharedRootConfig):
+  for shared in selectedTypes:
+    if not shared.subclassable: continue
     if not shared.rootRef:
       fail("subclassable native type must be a RootRef: " & shared.typeName)
     var matched = false

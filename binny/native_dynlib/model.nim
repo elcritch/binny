@@ -147,3 +147,15 @@ const rootRefAbiExpression* =
   " + 4 * ord(defined(nimArcIds)) + 8 * ord(defined(nimArcDebug))" &
   " + (ord(compileOption(\"experimental\", \"vtables\")) shl 29)" &
   " + (ord(defined(nimMemAlignTiny)) shl 30))"
+
+# The import names only the fields we use. Taking their actual C addresses
+# includes any optional runtime fields before the virtual method table.
+const nativeTypeInfoDeclarations* = """
+type BinnyTypeInfo {.importc: "TNimTypeV2", nodecl.} = object
+  depth: int16
+  display: ptr UncheckedArray[uint32]
+  vTable: UncheckedArray[pointer]
+proc binnyTypeInfo[T](value: T): ptr BinnyTypeInfo {.magic: "GetTypeInfoV2", noSideEffect.}
+proc binnyVTableOffset(info: ptr BinnyTypeInfo): int {.inline.} =
+  cast[int](addr info.vTable) - cast[int](info)
+"""

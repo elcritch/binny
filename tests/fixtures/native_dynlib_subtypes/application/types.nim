@@ -23,5 +23,10 @@ proc `secret=`*(x: Base, value: string) =
 proc secretLen*(x: Base): int =
   x.secret.len
 
+var nilQueries*: int
+proc isNil*(x: Base): bool =
+  inc nilQueries
+  system.isNil(x)
+
 method number*(x: Base): int {.base, raises: [].} =
   1

@@ -1,4 +1,6 @@
 import types
+import ../protocol
+discard sizeof(ExternalBase)
 var held: Base
 proc make*(baseCounter, childCounter: ptr int): Base =
   ProducerChild(
@@ -27,6 +29,9 @@ proc release*() =
   held = nil
 
 proc roundtrip*(x: Base): Base =
+  x
+
+proc roundtripChild*(x: ProducerChild): ProducerChild =
   x
 
 type Hidden* = ref object of Base

@@ -12,8 +12,10 @@
       "subclassable": true
     },
     {
-      "name": "ProducerChild",
-      "module": "types"
+      "name": "ExternalBase",
+      "source": "../protocol.nim",
+      "module": "protocol",
+      "subclassable": true
     }
   ],
   "opaqueTypes": [

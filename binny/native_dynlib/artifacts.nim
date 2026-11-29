@@ -1,4 +1,4 @@
-import std/[sequtils, strutils, tables]
+import std/[sequtils, sets, strutils, tables]
 import model
 
 type
@@ -596,6 +596,10 @@ proc generateRootRefConversions*(
     api: NativeApi, names: Table[string, string], types: openArray[NativeType],
     library = "nativeLibrary"
 ): string =
+  var sharedRoots: HashSet[string]
+  for typ in api.types:
+    if typ.sharedRootRef:
+      sharedRoots.incl typ.nifSymbol
   for typ in types:
     if not typ.opaqueRootRef:
       continue
@@ -616,23 +620,19 @@ proc generateRootRefConversions*(
     )
     if not exportsEquality:
       result.add "proc `==`*(a, b: " & name & "): bool {.borrow.}\n"
-    var hasSharedAncestor = false
-    for ancestor in typ.opaqueAncestors:
-      if api.types.anyIt(it.nifSymbol == ancestor and it.sharedRootRef):
-        hasSharedAncestor = true
-    if hasSharedAncestor:
+    if typ.opaqueAncestors.anyIt(it in sharedRoots):
       result.add "proc " & prefix & "IsInstance(value: system.RootRef): bool " &
         "{.importc, dynlib: " & library & ".}\n"
     for index, ancestor in typ.opaqueAncestors:
       let base = names[ancestor]
       result.add "converter " & prefix & "Upcast" & $index & "*(value: " & name &
         "): " & base & " {.inline.} = " & base & "(system.RootRef(value))\n"
-      if api.types.anyIt(it.nifSymbol == ancestor and it.sharedRootRef):
+      if ancestor in sharedRoots:
         result.add "proc `of`*(value: " & base & "; target: typedesc[" & name &
           "]): bool {.inline.} = " & prefix & "IsInstance(system.RootRef(value))\n"
         result.add "proc toOpaque*(value: " & base & "; target: typedesc[" & name &
           "]): " & name & " =\n"
-        result.add "  if not value.isNil and not (value of " & name & "):\n"
+        result.add "  if not system.isNil(value) and not " & prefix & "IsInstance(system.RootRef(value)):\n"
         result.add "    raise newException(ObjectConversionDefect, \"invalid opaque reference conversion\")\n"
         result.add "  " & name & "(system.RootRef(value))\n"
     result.add "\n"
@@ -670,8 +670,8 @@ static:
     {.error: "Binny native dynlib wrappers require --mm:arc, --mm:atomicArc, or --mm:orc.".}
 """
   if api.types.anyIt(it.sharedRootRef):
-    result.add "  when querySetting(SingleValueSetting.command) in [\"m\", \"sem\"]:\n"
-    result.add "    {.error: \"Shared subclassable native references require nim c; nim ic can collide dynamic-library loader symbols.\".}\n"
+    result.add "  when not defined(c) or querySetting(SingleValueSetting.command) in [\"m\", \"sem\"]:\n"
+    result.add "    {.error: \"Shared subclassable native references require nim c with the normal C backend.\".}\n"
   let raising = api.procs.filterIt(it.mayRaise)
   if raising.len > 0:
     let procNames = raising.mapIt(it.name).join(", ")
@@ -834,16 +834,9 @@ proc generateBindingRuntime*(
     # Nim 2's static type metadata carries the same inheritance display used
     # by `of`. Inspecting metadata avoids allocating or destroying a dummy
     # object with potentially non-default resource invariants.
+    result.add nativeTypeInfoDeclarations
     result.add """
-type BinnyTypeInfoHeader = object
-  destructor: pointer
-  size: int
-  alignment, depth: int16
-  display: ptr UncheckedArray[uint32]
-proc binnyTypeInfo[T](value: T): pointer {.magic: "GetTypeInfoV2", noSideEffect.}
-proc binnySameTypeIdentity(a, b: pointer): bool =
-  let x = cast[ptr BinnyTypeInfoHeader](a)
-  let y = cast[ptr BinnyTypeInfoHeader](b)
+proc binnySameTypeIdentity(x, y: ptr BinnyTypeInfo): bool =
   if x.isNil or y.isNil or x.depth < 0 or x.depth != y.depth or
       x.display.isNil or y.display.isNil:
     return false
@@ -863,14 +856,19 @@ proc binnySameTypeIdentity(a, b: pointer): bool =
       result.add "proc " & prefix & "Alignment(): int {.importc.}\n"
       result.add "proc " & prefix & "PayloadSize(): int {.importc.}\n"
       result.add "proc " & prefix & "PayloadAlignment(): int {.importc.}\n"
-      result.add "proc " & prefix & "TypeInfo(): pointer {.importc.}\n"
+      result.add "proc " & prefix & "TypeInfo(): ptr BinnyTypeInfo {.importc.}\n"
       result.add "doAssert " & prefix & "RefAbi() == " & rootRefAbiExpression &
         ", \"shared subclassable references require matching producer and consumer Nim and ARC configurations\"\n"
       result.add "doAssert " & prefix & "Size() == sizeof(" & name & ")\n"
       result.add "doAssert " & prefix & "Alignment() == alignof(" & name & ")\n"
       result.add "doAssert " & prefix & "PayloadSize() == sizeof(typeof(default(" & name & ")[]))\n"
       result.add "doAssert " & prefix & "PayloadAlignment() == alignof(typeof(default(" & name & ")[]))\n"
-      result.add "doAssert binnySameTypeIdentity(" & prefix & "TypeInfo(), binnyTypeInfo(default(typeof(default(" & name & ")[])))), \"shared subclassable reference has incompatible Nim type identity\"\n"
+      result.add "block:\n"
+      result.add "  let localInfo = binnyTypeInfo(default(typeof(default(" & name & ")[])))\n"
+      result.add "  when compileOption(\"experimental\", \"vtables\"):\n"
+      result.add "    proc " & prefix & "VTableOffset(): int {.importc.}\n"
+      result.add "    doAssert " & prefix & "VTableOffset() == binnyVTableOffset(localInfo), \"incompatible Nim virtual method table layout\"\n"
+      result.add "  doAssert binnySameTypeIdentity(" & prefix & "TypeInfo(), localInfo), \"shared subclassable reference has incompatible Nim type identity\"\n"
       continue
     if not typ.opaque:
       continue

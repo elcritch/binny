@@ -25,6 +25,15 @@ requires those dependencies: Binny does not invent a hidden inheritable layout.
 A generated `opaqueTypes` reference is a handle, not an inheritable Nim class;
 select the actual shared base with `typeImports` instead.
 
+Binny imports public descendants declared in the base's module through the
+same import path. A consumer therefore sees the producer's original type when
+it checks a returned object with `of`. For a descendant declared in another
+module, select its declaration in `typeImports` if consumers have the source,
+or select its reference in `opaqueTypes` to keep its implementation private.
+An explicit child selector takes precedence. For a generic base, give each
+shared specialization an exported name such as `IntView* = View[int]` and
+select that name with `subclassable`.
+
 Consumers can declare `type MyView = ref object of View` and use ordinary Nim
 upcasts, `of`, and checked downcasts between shared or consumer-defined types.
 An opaque producer descendant implicitly converts to its shared base. Given
@@ -40,17 +49,17 @@ image. The library and consumer code must stay loaded while their objects exist.
 Nim's default method dispatch is built separately in each image. An override
 in the consumer may work in consumer code while a producer call still dispatches
 to the base method. For cross-image dispatch, explicitly compile both images
-with `--experimental:vtables` and share the base method declarations. The
-bindings reject producer/consumer vtable-mode mismatches. The feature remains
-experimental: independently declared method sets may assign incompatible slots,
-so matching the mode alone does not establish a shared method protocol. Design
-and validate one common protocol, or use an explicit callback instead. Binny
-does not enable vtables automatically.
+with `--experimental:vtables` and share the base method declarations. At load
+time the bindings compare the dispatch mode and the byte offset of the virtual
+method table in each image's compiler-generated type metadata. For example,
+`-d:nimTypeNames` can shift that offset. Both images also need the same method
+declarations in the same slots. Exercise a producer call to a consumer
+override when validating the shared protocol.
 
-Use `nim c` for both producer and consumer. Nim 2.4.2 incremental consumers
-can collide generated dynamic-library loader variables across modules, calling
-the wrong function; subclassable bindings reject `nim ic` consumers at compile
-time. This restriction applies to shared subclassable references.
+Use `nim c` for both producer and consumer. Subclassable bindings reject
+`nim ic` and `nim cpp` consumers at compile time. Nim 2.4.2's incremental
+backend can collide loader symbols across modules, and its C++ backend uses a
+different representation for the virtual method table.
 
 Use the normal C backend with matching Nim versions, ARC or atomic ARC (not
 ORC), allocator (`-d:useMalloc`), thread, vtable and ARC settings on both sides.
