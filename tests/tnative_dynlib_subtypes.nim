@@ -1,0 +1,141 @@
+import std/[assertions, os, osproc, sequtils, strutils, tempfiles]
+import binny/native_dynlib
+
+proc run(arguments: openArray[string]): string =
+  let command = quoteShellCommand(arguments)
+  let executed = execCmdEx(command)
+  doAssert executed.exitCode == 0, command & "\n" & executed.output
+  executed.output
+
+proc expectFailure(arguments: openArray[string], message: string) =
+  let executed = execCmdEx(quoteShellCommand(arguments))
+  doAssert executed.exitCode != 0 and message in executed.output, executed.output
+
+let compiler = getCurrentCompilerExe()
+let help = execCmdEx(compiler.quoteShell & " --fullhelp")
+if help.exitCode == 0 and "--genBif:on|off" in help.output and
+    fileExists(compiler.parentDir / ("nifler" & ExeExt)):
+  let temporary = createTempDir("binny-native-subtypes-", "")
+  var completed = false
+  defer:
+    if completed:
+      removeDir(temporary)
+    else:
+      echo "Subtype fixture retained at ", temporary
+  copyDir(currentSourcePath.parentDir / "fixtures/native_dynlib_subtypes", temporary)
+  let repo = currentSourcePath.parentDir.parentDir
+  writeFile(temporary / "nim.cfg", "--path:" & repo.escape & "\n")
+  let source = temporary / "application/producer.nim"
+  var flags: seq[string]
+  when defined(release):
+    flags.add "-d:release"
+  discard run(@[compiler, "subtype", "--path:" & repo] & flags & @[source])
+  let base =
+    @[
+      compiler,
+      "c",
+      "--mm:arc",
+      "-d:useMalloc",
+      "--noNimblePath",
+      "--path:" & repo,
+      "--path:" & temporary,
+      "--path:" & temporary / "application",
+      "--nimcache:" & temporary / "consumer-cache",
+      "--out:" & temporary / "consumer",
+    ] & flags
+  var incremental = base
+  incremental[1] = "ic"
+  expectFailure(incremental & @[temporary / "consumer.nim"], "Shared subclassable native references require nim c")
+  var cpp = base
+  cpp[1] = "cpp"
+  expectFailure(cpp & @["--compileOnly", temporary / "consumer.nim"], "Shared subclassable native references require nim c")
+  discard run(base & @["-r", temporary / "consumer.nim"])
+  var exports = loadNativeExportConfig(temporary / "exports.json")
+  exports.bindingModules = @[
+    NativeBindingModule(path: "headers/widgets", sources: @["producer.nim"]),
+    NativeBindingModule(path: "headers/base", sources: @["types.nim", "../protocol.nim"]),
+  ]
+  let headers = initBifNativeBindingsConfig(
+    source,
+    temporary / "cache/c/producer",
+    temporary / "cache/c/libsubtypes",
+    source.parentDir,
+    exports,
+  )
+  block unconfigured_descendant:
+    var unchecked = headers
+    unchecked.exportConfig.opaqueTypes = @[]
+    try:
+      discard unchecked.generateNativeBindings()
+      doAssert false, "a reconstructed Hidden would have the wrong runtime identity"
+    except ValueError as error:
+      doAssert "inherits from shared Base" in error.msg, error.msg
+  doAssert headers.writeNativeBindings(temporary / "split_abi.nim")
+  let splitConsumer = temporary / "split_consumer.nim"
+  writeFile(
+    splitConsumer,
+    readFile(temporary / "consumer.nim").replace(
+      "import subtypes_abi", "import headers/[widgets, base]"
+    ),
+  )
+  discard run(base & @["-r", splitConsumer])
+  # The shared base must remain available for conversions even when only its
+  # opaque descendant appears in the exported routine signatures.
+  var descendantOnly = loadNativeExportConfig(temporary / "exports.json")
+  descendantOnly.includeProcs = @[includeProc("makeHidden", "producer.nim")]
+  descendantOnly.typeImports = descendantOnly.typeImports.filterIt(it.name == "Base")
+  let minimal = initBifNativeBindingsConfig(
+    source,
+    temporary / "cache/c/producer",
+    temporary / "cache/c/libsubtypes",
+    source.parentDir,
+    descendantOnly,
+  )
+  doAssert minimal.writeNativeBindings(temporary / "minimal_abi.nim")
+  let minimalConsumer = temporary / "minimal_consumer.nim"
+  writeFile(
+    minimalConsumer,
+    """
+import minimal_abi
+var baseCounter, childCounter: int
+block:
+  let widget = makeHidden(addr baseCounter, addr childCounter)
+  let base: Base = widget
+  doAssert base of Hidden
+  doAssert not toOpaque(base, Hidden).isNil
+doAssert baseCounter == 1 and childCounter == 1
+""",
+  )
+  discard run(base & @["-r", minimalConsumer])
+  # Equal layouts from separate source identities need not share Nim RTTI.
+  let relocated = temporary / "relocated"
+  createDir(relocated)
+  copyFile(temporary / "application/types.nim", relocated / "types.nim")
+  var relocatedBase = base
+  for argument in relocatedBase.mitems:
+    if argument == "--path:" & temporary / "application":
+      argument = "--path:" & relocated
+  expectFailure(relocatedBase & @["-r", temporary / "consumer.nim"], "incompatible Nim type identity")
+  expectFailure(base & @["-d:mismatchedSubtypeLayout", "-r", temporary / "consumer.nim"], "PayloadSize() ==")
+  expectFailure(base & @["--mm:orc", temporary / "consumer.nim"], "ORC tracing is not supported")
+  # A producer can dispatch to an override defined only by the consumer when
+  # both images explicitly enable Nim's experimental vtable dispatch.
+  discard run(
+    @[compiler, "subtype", "--path:" & repo, "-d:subtypeVtables"] & flags & @[source]
+  )
+  let loadOnly = temporary / "load_only.nim"
+  writeFile(loadOnly, "import subtypes_abi\ndiscard nativeLibrary\n")
+  expectFailure(base & @["-r", loadOnly], "matching producer and consumer Nim and ARC configurations")
+  expectFailure(base & @["--experimental:vtables", "-d:nimTypeNames", "-r", loadOnly],
+    "incompatible Nim virtual method table layout")
+  discard run(
+    base &
+      @["--experimental:vtables", "-d:subtypeVtables", "-r", temporary / "consumer.nim"]
+  )
+  expectFailure(@[compiler, "subtype", "--path:" & repo, "-d:subtypeOrcProducer"] & flags & @[source],
+    "ORC tracing is not supported")
+  let configPath = temporary / "exports.json"
+  writeFile(configPath, readFile(configPath).replace("\"ExternalBase\"", "\"ExternalRef\""))
+  expectFailure(@[compiler, "subtype", "--path:" & repo] & flags & @[source],
+    "ExternalRef requires a concrete reference")
+  completed = true

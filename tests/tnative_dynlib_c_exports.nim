@@ -52,6 +52,7 @@ when defined(macosx) or defined(linux) or defined(freebsd) or defined(windows):
       arguments.add "--passC:-fPIC"
     var config = initNativeExportConfig(includeProcs = [
       includeProc("*", "producer.nim"),
+      includeProc("otherMarker", "unrelated.nim"),
       includeProc("newImage", "../dep/common.nim"),
       includeProc("copy", "../dep/common.nim"),
       includeProc("*", "../dep/pixie.nim"),
@@ -94,6 +95,14 @@ void copy_u1__OOZOOZOOZdepZcommon(void) {}
             inc inactive
             doAssert fileExists(objectPath[0 ..< objectPath.len - extension.len])
         doAssert inactive > 0, "fixture must retain C artifacts from the first pass"
+      # Both modules include the exact same file, but only producer.nim is
+      # selected. Rooting by the include file would retain unrelated overloads.
+      var checkedUnrelated = false
+      for kind, path in walkDir(cache):
+        if kind == pcFile and path.endsWith("unrelated.nim.c"):
+          checkedUnrelated = true
+          doAssert "includedValue" notin readFile(path)
+      doAssert checkedUnrelated
       let exports = nativeExportSymbols(cache, application, config)
       for symbol in exports:
         if symbol.nifSymbol.startsWith("readImage."):
@@ -147,6 +156,8 @@ let otherValue = newImage(4'u16, 5'u16)
 doAssert otherValue == 9 and copy(1) == 101
 doAssert producerInitialized()
 when declared(producerValue):
+  doAssert includedValue(5) == 42
+  doAssert includedValue("yes") == "yes!"
   doAssert producerValue() == 112
   var narrow: int16
   var wide: int32

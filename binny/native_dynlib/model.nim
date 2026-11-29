@@ -86,6 +86,8 @@ type
     equivalentTypeSymbols*: seq[string]
     enumValues*: seq[NativeEnumValue]
     record*: seq[NativeRecordPart]
+    sharedRootRef*: bool
+    sharedHookPrefix*: string
     opaque*: bool
     opaqueRef*: bool
     opaqueRootRef*: bool ## A producer-owned reference with dynamic RTTI.
@@ -137,10 +139,23 @@ type
     procs*: seq[NativeProc]
 
 # Both generated modules evaluate this expression using their own build flags.
-# Bit 30 distinguishes Nim's 4-byte allocator alignment while preserving the
-# existing ABI value for the default allocator on 32- and 64-bit targets.
+# Bits 29 and 30 distinguish virtual method tables and 4-byte allocator alignment
+# while preserving the default ABI value on 32- and 64-bit targets.
 const rootRefAbiExpression* =
   "((NimMajor * 1000000 + NimMinor * 1000 + NimPatch) * 16" &
   " + ord(defined(gcAtomicArc)) + 2 * ord(compileOption(\"threads\"))" &
   " + 4 * ord(defined(nimArcIds)) + 8 * ord(defined(nimArcDebug))" &
+  " + (ord(compileOption(\"experimental\", \"vtables\")) shl 29)" &
   " + (ord(defined(nimMemAlignTiny)) shl 30))"
+
+# The import names only the fields we use. Taking their actual C addresses
+# includes any optional runtime fields before the virtual method table.
+const nativeTypeInfoDeclarations* = """
+type BinnyTypeInfo {.importc: "TNimTypeV2", nodecl.} = object
+  depth: int16
+  display: ptr UncheckedArray[uint32]
+  vTable: UncheckedArray[pointer]
+proc binnyTypeInfo[T](value: T): ptr BinnyTypeInfo {.magic: "GetTypeInfoV2", noSideEffect.}
+proc binnyVTableOffset(info: ptr BinnyTypeInfo): int {.inline.} =
+  cast[int](addr info.vTable) - cast[int](info)
+"""

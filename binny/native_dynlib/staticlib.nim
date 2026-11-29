@@ -9,7 +9,7 @@ import nif/[bif, nifcore, nifcoreparse, nifqueries]
 import cachepaths
 import exportconfig
 import genericexports
-from model import rootRefAbiExpression
+from model import nativeTypeInfoDeclarations, rootRefAbiExpression
 
 export cachepaths
 
@@ -54,6 +54,7 @@ type
   NativeOpaqueExport* = object
     sourcePath*, typeName*, nifSymbol*, hookPrefix*: string
     rootRef*: bool
+    subclassable*: bool
 
   CDefinition = object
     nifSymbol: string
@@ -469,12 +470,30 @@ proc activeSemanticModules(nimcacheDir, mainSource: string): HashSet[string] =
       child.skip
     root.endRead()
 
+func hasSubclassableTypes(config: NativeExportConfig): bool =
+  for item in config.typeImports:
+    if item.subclassable: return true
+
+proc sharedRootConfig*(config: NativeExportConfig): NativeExportConfig =
+  ## Selects the source-owned declarations that supply shared reference ABI probes.
+  for item in config.typeImports:
+    if item.subclassable:
+      result.opaqueTypes.add opaqueType(item.name, item.source)
+
 proc nativeOpaqueExports*(
-    nimcacheDir, sourceRoot, mainSource: string, config: NativeExportConfig
+    nimcacheDir, sourceRoot, mainSource: string, config: NativeExportConfig,
+    includeShared = false
 ): seq[NativeOpaqueExport] =
+  var selectors: seq[tuple[item: NativeOpaqueType, shared: bool]]
+  for item in config.opaqueTypes:
+    selectors.add (item, false)
+  if includeShared:
+    for item in config.sharedRootConfig.opaqueTypes:
+      selectors.add (item, true)
+  if selectors.len == 0: return
   let active = activeSemanticModules(nimcacheDir, mainSource)
   let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
-  for selector in config.opaqueTypes:
+  for (selector, shared) in selectors:
     var matches: seq[NativeOpaqueExport]
     for path in semanticBifPaths(nimcacheDir):
       let identity = bifModuleSuffix(path)
@@ -489,11 +508,17 @@ proc nativeOpaqueExports*(
             includeProc(selector.name, selector.source).matchesNativeSourcePaths(
               sourcePaths, symbol.semanticName
             ):
+          if shared:
+            let sourceType = declaration.findChildTag("type0")
+            if not sourceType.cursorIsNil and not sourceType.findChildTag("genericparams").cursorIsNil:
+              fail("subclassable native type " & selector.name &
+                " requires a concrete reference; select a named specialization in typeImports")
           matches.add NativeOpaqueExport(
             sourcePath: source,
             typeName: selector.name,
             nifSymbol: symbol,
             hookPrefix: "binny_opaque_" & symbol.mangleCName,
+            subclassable: shared,
           )
     if matches.len != 1:
       fail(
@@ -502,6 +527,8 @@ proc nativeOpaqueExports*(
       )
     for previous in result:
       if previous.nifSymbol == matches[0].nifSymbol:
+        if previous.subclassable != shared:
+          fail("a type cannot be both imported and opaque: " & selector.name)
         fail("duplicate native opaque type: " & selector.name)
     result.add matches[0]
 
@@ -1127,13 +1154,16 @@ proc cBackendSymbols(nimcacheDir: string): HashSet[string] =
       result.incl definition
 
 proc compiledOpaqueExports*(
-    nimcacheDir, sourceRoot, mainSource: string, config: NativeExportConfig
+    nimcacheDir, sourceRoot, mainSource: string, config: NativeExportConfig,
+    includeShared = false
 ): seq[NativeOpaqueExport] =
-  result = nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, config)
+  result = nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, config, includeShared)
   if result.len > 0:
     let definitions = cBackendSymbols(nimcacheDir)
     for opaque in result.mitems:
       opaque.rootRef = opaque.hookPrefix & "RefAbi" in definitions
+      if opaque.subclassable and opaque.rootRef and opaque.hookPrefix & "VTableOffset" notin definitions:
+        fail("rebuild the producer with subclassable enabled for " & opaque.typeName)
 
 proc resolveCNativeSymbols(
     nimcacheDir: string, symbols: openArray[NativeExportSymbol]
@@ -1273,6 +1303,7 @@ proc writeCBackendRoot(
   var routineNamesBySource: Table[string, seq[string]]
   # Import the producer even when the selected API consists only of dependencies.
   var sources = @[normalizedAbsolutePath(mainSource)]
+  var hasSharedRefs = false
   for routine in routines:
     let source = normalizedAbsolutePath(routine.sourcePath)
     if source notin sources:
@@ -1285,6 +1316,7 @@ proc writeCBackendRoot(
     if source notin sources:
       sources.add source
   for opaque in opaqueExports:
+    if opaque.subclassable: hasSharedRefs = true
     if opaque.sourcePath notin sources:
       sources.add opaque.sourcePath
   sources.sort()
@@ -1437,16 +1469,38 @@ proc binnyIteratorFactory(
     content.add "  {.error: \"Opaque native types require ARC/atomicARC; ORC tracing is not supported.\".}\n"
     content.add "when not defined(useMalloc):\n"
     content.add "  {.error: \"Opaque native types require -d:useMalloc.\".}\n"
+  if hasSharedRefs:
+    content.add "when not defined(c):\n"
+    content.add "  {.error: \"Shared subclassable native references require the C backend.\".}\n"
+    content.add nativeTypeInfoDeclarations
   for opaque in opaqueExports:
     let qualified =
       aliases[opaque.sourcePath] & "." & opaque.typeName.nimQuotedIdentifier
     let storage = opaque.hookPrefix & "Storage"
+    if opaque.subclassable:
+      content.add "\nwhen not (" & qualified & " is system.RootRef):\n"
+      content.add "  {.error: " & ("subclassable native type must be a RootRef: " &
+        opaque.typeName).nimStringLiteral & ".}\n"
     # Only RootObj descendants have a producer RTTI destructor and alignment.
     # Other opaque ref/value records keep the existing payload-copy ABI.
     content.add "\nwhen " & qualified & " is system.RootRef:\n"
     content.add "  type " & storage & " = " & qualified & "\n"
     content.add "  proc " & opaque.hookPrefix &
       "RefAbi(): int {.used, exportc.} = " & rootRefAbiExpression & "\n"
+    if opaque.subclassable:
+      let payload = "typeof(default(" & qualified & ")[])"
+      let info = "binnyTypeInfo(default(" & payload & "))"
+      content.add "  proc " & opaque.hookPrefix &
+        "TypeInfo(): ptr BinnyTypeInfo {.used, exportc.} = " & info & "\n"
+      content.add "  proc " & opaque.hookPrefix &
+        "VTableOffset(): int {.used, exportc.} = binnyVTableOffset(" & info & ")\n"
+      content.add "  proc " & opaque.hookPrefix &
+        "PayloadSize(): int {.used, exportc.} = sizeof(" & payload & ")\n"
+      content.add "  proc " & opaque.hookPrefix &
+        "PayloadAlignment(): int {.used, exportc.} = alignof(" & payload & ")\n"
+    elif hasSharedRefs:
+      content.add "  proc " & opaque.hookPrefix &
+        "IsInstance(value: system.RootRef): bool {.used, exportc.} = value of " & qualified & "\n"
     content.add "else:\n"
     content.add "  when " & qualified & " is ref:\n"
     content.add "    type " & storage & " = typeof(default(" & qualified & ")[])\n"
@@ -1472,6 +1526,15 @@ proc binnyIteratorFactory(
         content.add "import " & (source.splitFile.dir / source.splitFile.name).nimStringLiteral &
           " as binnyGenericModule_" & identity & "\n"
 
+  # `owner` identifies the semantic module even when a routine was included
+  # from a file that may also be included by another module.
+  if routines.len > 0:
+    content.add """
+{.push warning[Deprecated]: off.}
+proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
+  symbol.owner.lineInfoObj.filename == source
+{.pop.}
+"""
   var rootedNames = initHashSet[string]()
   for routine in routines:
     let
@@ -1486,8 +1549,7 @@ proc binnyIteratorFactory(
       content.add "  result = newStmtList()\n"
       content.add "  for symbol in symbols:\n"
       content.add "    let implementation = symbol.getImpl\n"
-      content.add "    if implementation.lineInfoObj.filename == " &
-        source.nimStringLiteral & " and\n"
+      content.add "    if binnyOwnedBy(symbol, " & source.nimStringLiteral & ") and\n"
       content.add "        implementation.kind in {nnkProcDef, nnkFuncDef, " &
         "nnkMethodDef, nnkConverterDef} and\n"
       content.add "        implementation[2].kind == nnkEmpty:\n"
@@ -1510,7 +1572,8 @@ proc binnyIteratorFactory(
       content.add "    let implementation = symbol.getImpl\n"
       content.add "    let position = implementation[0].lineInfoObj\n"
       let declarationFile = if routine.declarationFile.len > 0: routine.declarationFile else: source
-      content.add "    if position.filename == " & declarationFile.nimStringLiteral & " and\n"
+      content.add "    if binnyOwnedBy(symbol, " & source.nimStringLiteral & ") and\n"
+      content.add "        position.filename == " & declarationFile.nimStringLiteral & " and\n"
       if routine.matchParameterTypes:
         content.add "        binnySameParameters(symbol, expected) and\n"
       if routine.expansionFile.len > 0:
@@ -1693,8 +1756,8 @@ proc prepareNativeRoutines*(
   ## ``cBuildManifest`` selects the compiler JSON build description explicitly
   ## when the cache contains more than one; otherwise it must be unambiguous.
   if cBuildManifest.len == 0 and nimcacheDir.hasIncrementalCArtifacts:
-    if exportConfig.opaqueTypes.len > 0:
-      fail("opaque native exports currently require the normal C backend")
+    if exportConfig.opaqueTypes.len > 0 or exportConfig.hasSubclassableTypes:
+      fail("opaque and subclassable native exports currently require the normal C backend")
     let
       statePath = cBuildStatePath(nimcacheDir)
       routines = publicRoutineSymbols(nimcacheDir, sourceRoot, exportConfig, mainSource)
@@ -1736,7 +1799,7 @@ proc prepareNativeRoutines*(
       routines = publicRoutineSymbols(nimcacheDir, sourceRoot, exportConfig, mainSource)
       hooks = nativeHookSymbols(nimcacheDir, sourceRoot)
       opaqueExports =
-        nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, exportConfig)
+        nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, exportConfig, includeShared = true)
     let thunks =
       writeCBackendRoot(cRootSource, mainSource, routines, hooks, opaqueExports)
     let state = %*{
@@ -1764,12 +1827,16 @@ proc nativeExportSymbols*(
   let exceptionBridge = nativeExceptionBridgeSymbol(nimcacheDir)
   if exceptionBridge.len > 0:
     result.add NativeExportSymbol(cSymbol: exceptionBridge)
-  if exportConfig.opaqueTypes.len == 0:
+  if exportConfig.opaqueTypes.len == 0 and not exportConfig.hasSubclassableTypes:
     return
   let mainSource = cBuildState(nimcacheDir).getOrDefault("mainSource").getStr
   let definitions = cBackendSymbols(nimcacheDir)
-  for opaque in nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, exportConfig):
-    let suffixes = if opaque.hookPrefix & "RefAbi" in definitions:
+  for opaque in nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, exportConfig, includeShared = true):
+    let suffixes = if opaque.subclassable:
+                     @["RefAbi", "Size", "Alignment", "PayloadSize", "PayloadAlignment", "TypeInfo", "VTableOffset"]
+                   elif opaque.hookPrefix & "IsInstance" in definitions:
+                     @["RefAbi", "Size", "Alignment", "IsInstance"]
+                   elif opaque.hookPrefix & "RefAbi" in definitions:
                      @["RefAbi", "Size", "Alignment"]
                    else:
                      @["Destroy", "Copy", "Size", "Alignment"]

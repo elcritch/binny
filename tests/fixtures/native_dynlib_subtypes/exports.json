@@ -1,0 +1,27 @@
+{
+  "includeProcs": [
+    {
+      "source": "producer.nim",
+      "name": "*"
+    }
+  ],
+  "typeImports": [
+    {
+      "name": "Base",
+      "module": "types",
+      "subclassable": true
+    },
+    {
+      "name": "ExternalBase",
+      "source": "../protocol.nim",
+      "module": "protocol",
+      "subclassable": true
+    }
+  ],
+  "opaqueTypes": [
+    {
+      "name": "Hidden",
+      "source": "producer.nim"
+    }
+  ]
+}

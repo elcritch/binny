@@ -1,6 +1,9 @@
 import ../dep/pixie
 import ../other/common as otherCommon
 import std/[macros, unicode]
+import unrelated
+include "shared.inc"
+discard unrelated.otherMarker()
 
 type Owned* = object
   data*: ptr int

@@ -129,7 +129,7 @@ proc generateModuleHeaders*(
     var content = generatedHeader & "import ./runtime as binnyRuntime\n"
     for dependency in imports:
       content.add "from " & dependency & " import nil\n"
-    content.add generateRootRefConversions(api, routineTypes, groupMembers.rootRefs)
+    content.add generateRootRefConversions(api, routineTypes, groupMembers.rootRefs, "binnyRuntime.nativeLibrary")
     content.add generateRoutineDeclarations(groupApi, routineTypes)
     result.add (group & ".nim", content)
     all.add "import " & importPath(group, output) & "\nexport " & name & "\n"

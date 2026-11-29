@@ -177,6 +177,9 @@ Binny then rejects selected procedures with non-empty or unknown resolved
 exception effects and lists them in the build error. Procedures that are known
 not to raise can state the contract explicitly with `{.raises: [].}`.
 
+For consumer-defined subclasses of native reference objects, see the
+[shared native class hierarchies guide](docs/native-subclasses.md).
+
 ### Hide implementation types
 
 An export configuration can keep graphics/backend records opaque without
