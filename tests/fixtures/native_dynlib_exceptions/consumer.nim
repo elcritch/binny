@@ -28,6 +28,12 @@ block mutation_before_failure:
     doAssert error.msg == "mutation failed"
   doAssert value == 41
 
+block raising_varargs:
+  doAssert sumPositive() == 0
+  doAssert sumPositive(ExternalValue(amount: 2), ExternalValue(amount: 3)) == 5
+  doAssertRaises ValueError:
+    discard sumPositive(ExternalValue(amount: -1))
+
 block inferred_effect:
   try:
     inferredFailure()

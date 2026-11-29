@@ -175,7 +175,8 @@ hierarchy such as `Button = ref object of Widget`, list both `Button` and
 `Widget` under `opaqueTypes`. Consumers can then pass a button to an ordinary
 procedure taking a widget. Assigning the button to a widget variable keeps the
 same instance alive, including its derived fields. Its final release runs the
-producer's destructor. Intermediate classes can stay private.
+producer's destructor. Intermediate classes can stay private. Select each concrete descendant that appears
+in a public signature as opaque as well.
 
 For opaque values, generated hooks delegate copies and destruction to the
 producer. Private storage preserves scalar and managed-field calling conventions,
@@ -190,6 +191,10 @@ object and use its runtime type information for destruction.
 Selectors must resolve to exactly one public type, cannot overlap `typeImports`,
 and may use source globs to disambiguate dependencies. Generate bindings for
 each producer platform/backend: private storage is not a cross-platform binary ABI.
+
+A generated `varargs[T]` parameter accepts individual values or an array. For
+a producer parameter with a custom converter, clients pass values of the
+resolved element type `T`.
 
 ## Other binary tooling
 

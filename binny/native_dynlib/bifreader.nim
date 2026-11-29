@@ -942,7 +942,7 @@ proc mergeLayout(layouts: var Table[string, AbiTypeEntry], layout: AbiTypeEntry)
   if merged.kind in ["genericinstance", "genericinvocation", "genericbody"] and
       layout.kind in
       ["alias", "object", "enum", "distinct", "array", "sequence", "set", "tuple",
-       "openarray", "ref", "pointer", "range", "proc", "uncheckedarray"]:
+       "openarray", "varargs", "ref", "pointer", "range", "proc", "uncheckedarray"]:
     merged.kind = layout.kind
   if merged.size < 0 and layout.size >= 0:
     merged.size = layout.size
@@ -1391,6 +1391,8 @@ proc typeFromLayout(layout: AbiTypeEntry): NativeType =
     result.kind = ntTuple
   of "openarray":
     result.kind = ntOpenArray
+  of "varargs":
+    result.kind = ntVarargs
   of "proc":
     result.kind = ntProc
   of "range":
@@ -1526,7 +1528,7 @@ proc collectStdContainers(
 
 func isMaterializedKind(kind: string): bool =
   kind in
-    ["alias", "object", "enum", "distinct", "array", "sequence", "set", "tuple", "openarray",
+    ["alias", "object", "enum", "distinct", "array", "sequence", "set", "tuple", "openarray", "varargs",
      "proc", "range", "pointer", "ref", "uncheckedarray"]
 
 proc addLayoutDependency(
@@ -1624,7 +1626,7 @@ proc shouldSkipReferencedType(
     return false
   let layout = layouts[symbol]
   let usableUnknownLayout =
-    layout.kind in ["alias", "openarray", "sequence", "set", "uncheckedarray"] or
+    layout.kind in ["alias", "openarray", "varargs", "sequence", "set", "uncheckedarray"] or
     layout.kind in ["pointer", "ref"] and layout.elementTypeSymbol.len > 0 or
     layout.kind == "range" and layout.rangeLow.len > 0 and layout.rangeHigh.len > 0 or
     layout.kind == "proc" and layout.procInfo.nifSymbol.len > 0 or
@@ -1996,7 +1998,7 @@ proc buildNativeApi(
     item.params = semantic.params
     item.returnLowering = if semantic.returnTypeSymbol.len == 0: nlVoid else: nlDirect
     for param in item.params.mitems:
-      if param.typeSymbol in layouts and layouts[param.typeSymbol].kind == "openarray":
+      if param.typeSymbol in layouts and layouts[param.typeSymbol].kind in ["openarray", "varargs"]:
         param.lowering = nlPointer
         param.hiddenLengthCount = 1
       elif param.byVar:
@@ -2511,7 +2513,7 @@ proc buildNativeApi(
       layout.size >= 0 or layout.arrayLength >= 0 or
       layout.kind == "array" and layout.indexTypeSymbol.len > 0 and
       layout.elementTypeSymbol.len > 0 or layout.kind in [
-        "alias", "openarray", "sequence", "set", "uncheckedarray"
+        "alias", "openarray", "varargs", "sequence", "set", "uncheckedarray"
       ] or layout.kind in ["object", "tuple"] and layout.record.len > 0 or
       layout.kind in ["pointer", "ref"] and layout.elementTypeSymbol.len > 0 or
       layout.kind == "range" and layout.rangeLow.len > 0 and layout.rangeHigh.len > 0 or
@@ -2553,6 +2555,26 @@ proc buildNativeApi(
     if required:
       publicTypes.add typ
   result.types = publicTypes
+  if opaqueRefPayloads.len > 0:
+    for typ in publicTypes:
+      if typ.opaque or typ.imported:
+        continue
+      # A concrete derived record needs the base payload's physical layout.
+      # A private intermediate reachable only through opaque refs is never
+      # emitted, so only check types retained for the consumer.
+      var ancestor = typ.baseTypeSymbol
+      var seen: seq[string]
+      while ancestor in layouts and ancestor notin seen:
+        if ancestor in opaqueRefPayloads:
+          fail(
+            "concrete type " & typ.name & " inherits from opaque " &
+            symbolBase(opaqueRefPayloads[ancestor]) &
+            ". Select the derived reference in opaqueTypes."
+          )
+        seen.add ancestor
+        let base = layouts[ancestor]
+        ancestor = if base.kind in ["alias", "ref"]: base.elementTypeSymbol
+                   else: base.baseTypeSymbol
   # Anonymous ref objects need the compiler's ``tyRef`` symbol mapped to
   # their payload declaration. Keep named ref objects as the canonical type;
   # mapping their ref symbol to a second declaration would replace that name.

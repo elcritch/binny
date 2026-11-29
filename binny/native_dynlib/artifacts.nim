@@ -198,7 +198,7 @@ proc typeNames(api: NativeApi): Table[string, string] =
   for typ in api.types:
     if typ.isAnonymousGenericType:
       continue
-    elif typ.kind in {ntProc, ntImportedGeneric, ntOpenArray}:
+    elif typ.kind in {ntProc, ntImportedGeneric, ntOpenArray, ntVarargs}:
       continue
     elif typ.kind == ntRange and typ.name in ["Natural", "Positive"]:
       result[typ.nifSymbol] = typ.name
@@ -224,7 +224,7 @@ proc typeNames(api: NativeApi): Table[string, string] =
     for typ in api.types:
       if typ.typeId in result or not (
         typ.isAnonymousGenericType or
-        typ.kind in {ntImportedGeneric, ntOpenArray, ntProc}
+        typ.kind in {ntImportedGeneric, ntOpenArray, ntVarargs, ntProc}
       ):
         continue
       var rendered: string
@@ -240,7 +240,7 @@ proc typeNames(api: NativeApi): Table[string, string] =
           rendered = nimIdentifier(typ.name) & "[" & arguments.join(", ") & "]"
       of ntProc:
         rendered = knownProcTypeExpression(typ.procInfo, result)
-      of ntSequence, ntSet, ntArray, ntOpenArray, ntPointer, ntRef, ntUncheckedArray, ntRange:
+      of ntSequence, ntSet, ntArray, ntOpenArray, ntVarargs, ntPointer, ntRef, ntUncheckedArray, ntRange:
         let element = knownTypeExpression(typ.elementTypeSymbol, result)
         if element.len == 0:
           continue
@@ -251,6 +251,8 @@ proc typeNames(api: NativeApi): Table[string, string] =
           rendered = "set[" & element & "]"
         of ntOpenArray:
           rendered = "openArray[" & element & "]"
+        of ntVarargs:
+          rendered = "varargs[" & element & "]"
         of ntPointer:
           rendered = "ptr " & element
         of ntRef:
@@ -487,7 +489,7 @@ proc generateTuple(
 proc generateTypes(api: NativeApi, names: Table[string, string]): string =
   let types = api.types.filterIt(
       not it.isBuiltinType and not it.imported and
-      it.kind notin {ntImportedGeneric, ntOpenArray, ntProc} and
+      it.kind notin {ntImportedGeneric, ntOpenArray, ntVarargs, ntProc} and
       not it.isAnonymousGenericType
   )
   if types.len == 0:
@@ -556,9 +558,9 @@ proc generateTypes(api: NativeApi, names: Table[string, string]): string =
       result.add generateTuple(typ.record, names)
       result.add "\n"
       continue
-    of ntOpenArray:
+    of ntOpenArray, ntVarargs:
       raise newException(
-        NativeArtifactError, "open arrays are not standalone type declarations"
+        NativeArtifactError, "open arrays and varargs are not standalone type declarations"
       )
     of ntProc:
       raise newException(
@@ -633,7 +635,7 @@ proc generateFieldChecks(
 
 proc generateStaticChecks(api: NativeApi, names: Table[string, string]): string =
   let types = api.types.filterIt(
-    not it.isBuiltinType and it.kind notin {ntOpenArray, ntProc}
+    not it.isBuiltinType and it.kind notin {ntOpenArray, ntVarargs, ntProc}
   )
   result.add """
 static:
@@ -685,6 +687,9 @@ static:
     result.add "    {.error: \"Opaque native types require ARC/atomicARC; ORC tracing is not supported.\".}\n"
   result.add "\n"
 
+func hasLengthArgument(nimType: string): bool =
+  nimType.startsWith("openArray[") or nimType.startsWith("varargs[")
+
 proc params(procInfo: NativeProc, names: Table[string, string]): string =
   var parts: seq[string] = @[]
   let hasHiddenLengths = procInfo.params.anyIt(it.hiddenLengthCount > 0)
@@ -693,7 +698,7 @@ proc params(procInfo: NativeProc, names: Table[string, string]): string =
     hasHiddenLengths and
     procInfo.params.anyIt(
       it.hiddenLengthCount > 0 and
-        (it.typeSymbol notin names or not names[it.typeSymbol].startsWith("openArray["))
+        (it.typeSymbol notin names or not hasLengthArgument(names[it.typeSymbol]))
     )
   if needsMangledTypes:
     mangledTypes = mangledParameterTypes(procInfo.cSymbol)
@@ -716,12 +721,11 @@ proc params(procInfo: NativeProc, names: Table[string, string]): string =
         else:
           ""
       let logicalType =
-        if semanticType.startsWith("openArray[") or semanticType.startsWith("varargs["):
+        if hasLengthArgument(semanticType):
           semanticType
         else:
           renderMangledType(mangledTypes[index], names)
-      if not logicalType.startsWith("openArray[") and
-          not logicalType.startsWith("varargs["):
+      if not hasLengthArgument(logicalType):
         raise newException(
           NativeArtifactError,
           "native ABI hidden length is not attached to an open array: " & param.name,
