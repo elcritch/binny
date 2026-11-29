@@ -4,6 +4,7 @@ import ../other/common as otherCommon
 import std/[macros, unicode]
 import unrelated
 import selected
+let weightedIntTotal {.used.} = weightedTotal[int]
 include "shared.inc"
 discard unrelated.otherMarker()
 

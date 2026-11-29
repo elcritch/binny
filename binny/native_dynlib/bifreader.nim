@@ -310,6 +310,7 @@ type CompilerTypeContext = object
   rangeLengths: Table[string, int64]
   rangeBounds: Table[string, tuple[low, high: string]]
   procTypes: Table[string, NativeProc]
+  parameterDeclarations: ptr Table[string, Cursor]
 
 proc initCompilerTypeContext(): CompilerTypeContext =
   result.types = initTable[string, PType]()
@@ -635,15 +636,20 @@ proc compilerProcInfo(
     result.returnLowering =
       if result.returnTypeSymbol.len == 0: nlVoid else: nlDirect
 
-  # A proc type's formal parameters are the direct ``sd`` children of its
-  # ``formalparams`` node. Nested compiler type definitions can contain their
-  # own ``sd`` nodes, but those are unrelated declarations and must not be
-  # treated as parameters of this proc type.
+  # Formal parameters can be symbol references when the compiler has already
+  # serialized their declarations, for example in the effect list.
   var children = node.childCursor()
+  children.skip # Expression flags.
+  children.skip # Result type.
   while children.hasMore:
-    if children.kind == TagLit and children.tagName == "sd" and
-        not children.findChildTag("param").cursorIsNil:
-      result.params.add parseCompilerParam(children)
+    let declaration =
+      if children.kind == Symbol and context.parameterDeclarations != nil:
+        context.parameterDeclarations[].getOrDefault(children.symName)
+      else:
+        children
+    if not declaration.cursorIsNil and declaration.tagIs("sd") and
+        not declaration.findChildTag("param").cursorIsNil:
+      result.params.add parseCompilerParam(declaration)
     children.skip
 
 proc compilerSymStub(context: var CompilerTypeContext, symbol: string): PSym =
@@ -924,17 +930,15 @@ proc compilerAbiLayout(
   else:
     discard
 
-proc compilerBifLayout(node: Cursor): AbiTypeEntry =
+proc bifLayout(node: Cursor, parameters: ptr Table[string, Cursor] = nil): AbiTypeEntry =
   if node.kind != TagLit or node.tagName != "td":
     return
   var context = initCompilerTypeContext()
+  context.parameterDeclarations = parameters
   var typeNode = node
   let typ = context.loadCompilerTypeDef(typeNode)
   if typ != nil:
     result = context.compilerAbiLayout(node.findChildKind(SymbolDef).symName, typ)
-
-proc bifLayout(node: Cursor): AbiTypeEntry =
-  compilerBifLayout(node)
 
 proc mergeLayout(layouts: var Table[string, AbiTypeEntry], layout: AbiTypeEntry) =
   if layout.typeSymbol.len == 0 or layout.kind.len == 0:
@@ -983,15 +987,16 @@ proc mergeLayout(layouts: var Table[string, AbiTypeEntry], layout: AbiTypeEntry)
   merged.union = merged.union or layout.union
   layouts[layout.typeSymbol] = merged
 
-proc collectBifLayouts(node: Cursor, layouts: var Table[string, AbiTypeEntry]) =
+proc collectBifLayouts(node: Cursor, layouts: var Table[string, AbiTypeEntry],
+    parameters: ptr Table[string, Cursor]) =
   if node.kind != TagLit:
     return
   if node.tagName == "td":
-    layouts.mergeLayout(bifLayout(node))
+    layouts.mergeLayout(bifLayout(node, parameters))
   var children = node.childCursor()
   while children.hasMore:
     if children.kind == TagLit:
-      collectBifLayouts(children, layouts)
+      collectBifLayouts(children, layouts, parameters)
     children.skip
 
 proc resolveRecordSelectors(
@@ -2000,8 +2005,12 @@ proc bifNativeDescription(
       result.applicationModules.add identity
 
     var module = bif.load(path)
+    var parameters: Table[string, Cursor]
+    for symbol, _, declaration in module.declarations:
+      if declaration.tagIs("sd") and not declaration.findChildTag("param").cursorIsNil:
+        parameters[symbol] = declaration
     for _, _, declaration in module.declarations:
-      collectBifLayouts(declaration, layouts)
+      collectBifLayouts(declaration, layouts, addr parameters)
 
   finalizeLayouts(layouts)
   for layout in layouts.values:

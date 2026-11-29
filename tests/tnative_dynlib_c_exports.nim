@@ -69,6 +69,7 @@ when defined(macosx) or defined(linux) or defined(freebsd) or defined(windows):
         includeProc("selectedMode", "selected.nim"),
         includeProc("selectedGeneric", "selected.nim", typeArgs = @["int"],
           paramTypes = some(@["int"])),
+        includeProc("weightedTotal", "selected.nim", typeArgs = @["int"]),
       ],
       typeImports = [importType("DefaultPoint", "defaults", source = "../dep/defaults.nim")],
       defaultImports = [
@@ -189,6 +190,7 @@ var plainValue = 5
 doAssert selectedMode(plainValue) == 8
 doAssert plainValue == 5
 doAssert selectedGeneric(4) == 9
+doAssert weightedTotal(4, 7, 2) == 30
 doAssert other.copy(2) == 102
 let image: Image = newImage(4, 5)
 image.data[0] = 9
