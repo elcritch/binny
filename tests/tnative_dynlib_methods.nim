@@ -94,6 +94,9 @@ proc storedRange*(window: Window, index: int): Slice[int16] = window.ranges[inde
       writeFile(temporary / "externaltypes.nim", """
 type Box*[T] = ref object
   value*: T
+
+type DerivedWindow* = object
+  external*: string
 """)
       writeFile(source, """
 import siwin/window, externaltypes

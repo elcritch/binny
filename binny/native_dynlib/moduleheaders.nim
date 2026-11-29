@@ -56,6 +56,7 @@ proc generateModuleHeaders*(
     partsPrefix = parts.toLowerAscii & DirSep
     runtime = parts / "runtime"
     names = typeNames(api)
+    routineTypes = typeNames(api, qualifyImports = true)
     interfaces = moduleInterfaces(nimcacheDir, sourceRoot, modules)
     imports = bindingImports(api)
 
@@ -125,10 +126,11 @@ proc generateModuleHeaders*(
     let groupApi = NativeApi(
       procs: groupMembers.routines, exceptionBridgeSymbol: api.exceptionBridgeSymbol
     )
-    var content = generatedHeader & "import ./runtime\n"
-    if imports.len > 0: content.add "import " & imports.join(", ") & "\n"
-    content.add generateRootRefConversions(api, names, groupMembers.rootRefs)
-    content.add generateRoutineDeclarations(groupApi, names)
+    var content = generatedHeader & "import ./runtime as binnyRuntime\n"
+    for dependency in imports:
+      content.add "from " & dependency & " import nil\n"
+    content.add generateRootRefConversions(api, routineTypes, groupMembers.rootRefs)
+    content.add generateRoutineDeclarations(groupApi, routineTypes)
     result.add (group & ".nim", content)
     all.add "import " & importPath(group, output) & "\nexport " & name & "\n"
     for owner in owners:
