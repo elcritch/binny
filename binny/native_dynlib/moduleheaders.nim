@@ -93,6 +93,7 @@ proc generateModuleHeaders*(
     if fileKey == outputKey or fileKey.startsWith(partsPrefix):
       raise newException(NativeArtifactError, "binding module overlaps generated ABI: " & header.path)
     var content = generatedHeader & "import " & importPath(runtime, file) & " as binnyRuntime\n"
+    content.add "export binnyRuntime.nativeLibrary\n"
     var types: HashSet[tuple[name, runtimeName: string]]
     var importedTypes: HashSet[tuple[path, name: string]]
     for typ in api.types:

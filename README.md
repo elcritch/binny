@@ -141,7 +141,8 @@ The keys name output modules relative to the generated binding. The source paths
 are relative to the producer's source root. Import each source module in the
 producer. Binny reads its public interface, including re-exports, and projects
 the selected ABI types and routines onto that path. Importing both headers uses
-one library initialization and the same type and overload declarations.
+one library initialization and the same type and overload declarations. Each
+module re-exports the shared `nativeLibrary` loader setting.
 Staging the library also generates these modules. Distribute the generated
 directory tree alongside the library.
 

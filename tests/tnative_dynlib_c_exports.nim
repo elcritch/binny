@@ -170,6 +170,8 @@ import direct_abi
 from headers/images import nil
 from headers/model import nil
 from headers/other import nil
+doAssert images.nativeLibrary == model.nativeLibrary
+doAssert model.nativeLibrary == direct_abi.nativeLibrary
 static:
   doAssert not compiles(other.copy(model.newImage(1, 2)))
   doAssert not compiles(images.copy(1))
