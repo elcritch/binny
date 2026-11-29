@@ -1341,7 +1341,8 @@ proc binnyInlineThunk(
       "inline", "exportc", "extern", "dynlib", "importc", "header", "noinline", "used"
     ]:
       pragmas.add pragma.copyNimTree
-  pragmas.add ident("noinline")
+  # Nim treats noinline as a calling convention that changes aggregate returns.
+  # An exported, used thunk already has a callable symbol.
   pragmas.add ident("used")
   pragmas.add newColonExpr(ident("exportc"), newLit(exportName))
   let body = if parameters[0].kind == nnkEmpty: invocation
