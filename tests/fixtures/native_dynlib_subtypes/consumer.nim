@@ -1,8 +1,11 @@
 import subtypes_abi
-from types import Token
+from types import Token, number
 type ConsumerChild = ref object of Base
   child: string
   extra: Token
+
+method number(x: ConsumerChild): int {.raises: [].} =
+  2
 
 proc exercise() =
   var baseCount, childCount: int
@@ -29,6 +32,11 @@ proc exercise() =
     doAssert local of ConsumerChild
     doAssert not isProducer(local)
     doAssert name(local) == "hello"
+    doAssert number(local) == 2
+    when defined(subtypeVtables):
+      doAssert callNumber(local) == 2
+    else:
+      doAssert callNumber(local) == 1
     setSecret(local, "private inherited storage")
     doAssert secretLength(local) == 25
     block:

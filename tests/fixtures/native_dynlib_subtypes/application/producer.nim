@@ -38,3 +38,6 @@ proc makeHidden*(baseCounter, childCounter: ptr int): Hidden =
     token: Token(counter: baseCounter),
     hidden: Token(counter: childCounter),
   )
+
+proc callNumber*(x: Base): int {.raises: [].} =
+  number(x)

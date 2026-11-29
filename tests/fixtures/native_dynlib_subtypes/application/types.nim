@@ -22,3 +22,6 @@ proc `secret=`*(x: Base, value: string) =
 
 proc secretLen*(x: Base): int =
   x.secret.len
+
+method number*(x: Base): int {.base, raises: [].} =
+  1

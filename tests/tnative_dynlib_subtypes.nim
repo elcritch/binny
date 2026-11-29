@@ -115,4 +115,19 @@ doAssert baseCounter == 1 and childCounter == 1
   )
   doAssert orc.exitCode != 0
   doAssert "ORC tracing is not supported" in orc.output
+  # A producer can dispatch to an override defined only by the consumer when
+  # both images explicitly enable Nim's experimental vtable dispatch.
+  discard run(
+    @[compiler, "subtype", "--path:" & repo, "-d:subtypeVtables"] & flags & @[source]
+  )
+  let wrongDispatchMode = execCmdEx(
+    (base & @["-r", temporary / "consumer.nim"]).mapIt(it.quoteShell).join(" ")
+  )
+  doAssert wrongDispatchMode.exitCode != 0
+  doAssert "matching producer and consumer Nim and ARC configurations" in
+    wrongDispatchMode.output
+  discard run(
+    base &
+      @["--experimental:vtables", "-d:subtypeVtables", "-r", temporary / "consumer.nim"]
+  )
   completed = true

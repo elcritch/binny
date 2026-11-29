@@ -13,6 +13,8 @@ config.nimArgs =
   @["--mm:arc", "-d:useMalloc", "--noNimblePath", "--path:" & fixture / "application"]
 when defined(release):
   config.nimArgs.add "-d:release"
+when defined(subtypeVtables):
+  config.nimArgs.add "--experimental:vtables"
 when defined(subtypeOrcProducer):
   config.nimArgs[0] = "--mm:orc"
 

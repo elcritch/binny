@@ -35,8 +35,20 @@ This preserves the actual object's dynamic destructor, including inherited and
 derived managed fields, even if the final reference is released by the other
 image. The library and consumer code must stay loaded while their objects exist.
 
+## Virtual methods across images
+
+Nim's default method dispatch is built separately in each image. An override
+in the consumer may work in consumer code while a producer call still dispatches
+to the base method. For cross-image dispatch, explicitly compile both images
+with `--experimental:vtables` and share the base method declarations. The
+bindings reject producer/consumer vtable-mode mismatches. The feature remains
+experimental: independently declared method sets may assign incompatible slots,
+so matching the mode alone does not establish a shared method protocol. Design
+and validate one common protocol, or use an explicit callback instead. Binny
+does not enable vtables automatically.
+
 Use the normal C backend with matching Nim versions, ARC or atomic ARC (not
-ORC), allocator (`-d:useMalloc`), thread and ARC settings on both sides.
+ORC), allocator (`-d:useMalloc`), thread, vtable and ARC settings on both sides.
 Generated bindings compare the producer and consumer ABI settings and shared
 base payload size and alignment and the compiler's inheritance type identity
 at load time. A mismatch fails before application code passes objects across the
