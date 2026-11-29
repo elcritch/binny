@@ -76,3 +76,7 @@ proc nativeDefaults*(
 
 proc privateDefault(): int = otherCommon.defaultStamp()
 proc requiresExplicitValue*(value = privateDefault()): int = value
+
+proc returnsValue*(): int =
+  proc helper(): int {.discardable.} = 42
+  helper()

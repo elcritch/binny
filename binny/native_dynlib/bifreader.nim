@@ -1033,16 +1033,15 @@ proc finalizeLayouts(layouts: var Table[string, AbiTypeEntry]) =
         part.field.size = fieldType.size
         part.field.alignment = fieldType.alignment
 
-proc hasDescendantIdent(node: Cursor, name: string): bool =
-  if node.kind != TagLit:
-    return false
-  var children = node.childCursor()
-  while children.hasMore:
-    if children.kind == Ident and children.strVal == name:
-      return true
-    if children.kind == TagLit and children.hasDescendantIdent(name):
-      return true
-    children.skip
+proc isDiscardable(declaration: Cursor): bool =
+  var fields = declaration.childCursor()
+  # The symbol flags follow its name, visibility, kind, and magic.
+  for _ in 0..<4:
+    if not fields.hasMore:
+      return
+    fields.skip
+  # The compiler encodes sfDiscardable as d2 in this flag string.
+  result = fields.hasMore and fields.kind == Ident and "d2" in fields.strVal
 
 proc parseNativeType(
     declaration: Cursor, nifSymbol: string, typ: var NativeType
@@ -1364,6 +1363,7 @@ proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
   result.callConv = "nimcall"
   result.mayRaise = abi.mayRaise
   result.iteratorRoutine = not declaration.findChildTag("iterator").cursorIsNil
+  result.discardable = declaration.isDiscardable
   let descriptor = declaration.findChildTag("td")
   let proc_type = declaration.declarationType
   if descriptor.cursorIsNil and proc_type in layouts:
@@ -1373,7 +1373,6 @@ proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
     result.returnByVar = signature.returnByVar
     result.returnByLent = signature.returnByLent
     result.closureEnv = signature.closureEnv
-    result.discardable = declaration.hasDescendantIdent("discardable")
     return
   if result.iteratorRoutine:
     if not descriptor.cursorIsNil:
@@ -1382,7 +1381,6 @@ proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
         if part.kind == Ident and part.strVal == "closure":
           result.closureEnv = true
         part.skip
-  result.discardable = declaration.hasDescendantIdent("discardable")
   let formals = declaration.findDescendantTag("formalparams")
   if formals.cursorIsNil:
     fail("missing resolved signature for " & abi.nifSymbol)

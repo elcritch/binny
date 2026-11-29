@@ -216,6 +216,12 @@ when declared(producerValue):
   doAssert other.stampCalls() == 3
   static: doAssert not compiles(requiresExplicitValue())
   doAssert requiresExplicitValue(3) == 3
+  static:
+    doAssert not compiles(block:
+      returnsValue()
+      discard
+    )
+  doAssert returnsValue() == 42
 let loaded = readImage("direct")
 doAssert loaded.width == 6 and loaded.height == 2
 doAssert readImage(5).height == 3
