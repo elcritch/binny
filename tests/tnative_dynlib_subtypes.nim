@@ -79,6 +79,22 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     ),
   )
   discard run(base & @["-r", splitConsumer])
+  let declarationConsumer = temporary / "declaration_consumer.nim"
+  writeFile(
+    declarationConsumer,
+    """
+import headers/base
+static: doAssert not declared(decoratedLabel)
+import headers/widgets, split_abi
+
+doAssert formatLabel() == "widget!widget!"
+doAssert formatLabel("test", LabelStyle.plain, 1) == "test"
+doAssert decoratedLabel() == nativeDecoratedLabel()
+static: doAssert not compiles(useLabelStyle())
+doAssert useLabelStyle(LabelStyle.annotated) == LabelStyle.annotated
+""",
+  )
+  discard run(base & @["-r", declarationConsumer])
   # The shared base must remain available for conversions even when only its
   # opaque descendant appears in the exported routine signatures.
   var descendantOnly = loadNativeExportConfig(temporary / "exports.json")

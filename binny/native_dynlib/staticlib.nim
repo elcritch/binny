@@ -470,6 +470,12 @@ proc activeSemanticModules(nimcacheDir, mainSource: string): HashSet[string] =
       child.skip
     root.endRead()
 
+iterator activeSemanticBifPaths*(nimcacheDir, mainSource: string): string =
+  let active = activeSemanticModules(nimcacheDir, mainSource)
+  for path in semanticBifPaths(nimcacheDir):
+    if bifModuleSuffix(path) in active:
+      yield path
+
 func hasSubclassableTypes(config: NativeExportConfig): bool =
   for item in config.typeImports:
     if item.subclassable: return true
