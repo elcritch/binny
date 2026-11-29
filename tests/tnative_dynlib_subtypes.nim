@@ -1,4 +1,4 @@
-import std/[assertions, os, osproc, sequtils, strutils, tempfiles]
+import std/[assertions, json, os, osproc, sequtils, strutils, tempfiles]
 import binny/native_dynlib
 
 proc run(arguments: openArray[string]): string =
@@ -50,11 +50,21 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
   cpp[1] = "cpp"
   expectFailure(cpp & @["--compileOnly", temporary / "consumer.nim"], "Shared subclassable native references require nim c")
   discard run(base & @["-r", temporary / "consumer.nim"])
-  var exports = loadNativeExportConfig(temporary / "exports.json")
-  exports.bindingModules = @[
-    NativeBindingModule(path: "headers/widgets", sources: @["producer.nim"]),
-    NativeBindingModule(path: "headers/base", sources: @["types.nim", "../protocol.nim"]),
+  var projectionConfig = parseFile(temporary / "exports.json")
+  projectionConfig["bindingModules"] = %*{
+    "headers/widgets": ["producer.nim"],
+    "headers/base": ["types.nim", "../protocol.nim"],
+    "headers/contracts_a": ["facade_a.nim"],
+    "headers/contracts_b": ["facade_b.nim"],
+    "headers/repeated": ["facade_repeat.nim"],
+  }
+  projectionConfig["excludeDeclarations"] = %*[
+    {"name": "skippedContract", "source": "../contracts_a.nim"},
+    {"name": "scopedContract", "bindingModule": "headers/repeated"},
   ]
+  let projectionConfigPath = temporary / "projection.json"
+  writeFile(projectionConfigPath, $projectionConfig)
+  let exports = loadNativeExportConfig(projectionConfigPath)
   let headers = initBifNativeBindingsConfig(
     source,
     temporary / "cache/c/producer",
@@ -96,6 +106,30 @@ doAssert useLabelStyle(LabelStyle.annotated) == LabelStyle.annotated
 """,
   )
   discard run(base & @["-r", declarationConsumer])
+  let contractConsumer = temporary / "contract_consumer.nim"
+  writeFile(contractConsumer, """
+import headers/[contracts_a, repeated]
+from headers/contracts_b import nil
+from split_abi import nil
+from subtypes_abi import nil
+
+doAssert projectedContract() == 42
+doAssert contracts_a.projectedContract() == 42
+doAssert repeated.projectedContract() == 42
+doAssert contracts_b.projectedContract() == 73
+doAssert subtypes_abi.projectedContract() == 42
+doAssert contracts_a.projectedScoped() == 3
+static:
+  doAssert not declared(contracts_a.parentDescription)
+  doAssert not declared(subtypes_abi.parentDescription)
+  doAssert not declared(contracts_a.projectedExcepted)
+  doAssert not declared(contracts_a.projectedSkipped)
+  doAssert not declared(split_abi.projectedSkipped)
+  doAssert not declared(contracts_a.projectedPrivate)
+  doAssert not declared(split_abi.PrivatePayload)
+  doAssert not declared(repeated.projectedScoped)
+""")
+  discard run(base & @["-r", contractConsumer])
   # The shared base must remain available for conversions even when only its
   # opaque descendant appears in the exported routine signatures.
   var descendantOnly = loadNativeExportConfig(temporary / "exports.json")

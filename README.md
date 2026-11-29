@@ -180,6 +180,42 @@ nativeNim:
     contracts.WidgetEvents
 ```
 
+### Project public declarations automatically
+
+Register the source for a native contract with its typed producer symbol.
+Binny projects the declaration through every configured facade that publicly
+exports that exact symbol. Without `bindingModules`, it uses the producer's
+own public interface. A declaration shared by several facades keeps one Nim
+symbol in the generated bindings.
+
+```nim
+let messageContract* = "message"
+
+registerPublicNativeNim(messageContract, Message):
+  template heading*(message: Message): string = message.title
+```
+
+List signature types and any prerequisite registrations after the symbol.
+Binny retains signature types even when no selected native procedure uses
+them. It imports prerequisite declarations into the dependent contract's
+module and re-exports them only through facades that expose them. The client
+body may import independent modules available to consumers.
+
+`excludeDeclarations` entries select a declaration by `name` and optional
+`source`, with the same path and glob rules as `excludeProcs`. An optional
+`bindingModule` limits the exclusion to one configured output module.
+
+```json
+{
+  "excludeDeclarations": [
+    {"name": "messageContract", "source": "messages.nim", "bindingModule": "plugin/bindings/app"}
+  ]
+}
+```
+
+Use `writeNativeBindings` to emit the generated module tree when the selected
+contracts have private prerequisites.
+
 ### Carry over default arguments
 
 Generated procedures and iterators preserve portable defaults such as numbers,
