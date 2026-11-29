@@ -1487,6 +1487,10 @@ proc binnyIteratorFactory(
         content.add "import " & (source.splitFile.dir / source.splitFile.name).nimStringLiteral &
           " as binnyGenericModule_" & identity & "\n"
 
+  # `owner` identifies the semantic module even when a routine was included
+  # from a file that may also be included by another module.
+  if routines.len > 0:
+    content.add "\n{.push warning[Deprecated]: off.}\n"
   var rootedNames = initHashSet[string]()
   for routine in routines:
     let
@@ -1501,7 +1505,7 @@ proc binnyIteratorFactory(
       content.add "  result = newStmtList()\n"
       content.add "  for symbol in symbols:\n"
       content.add "    let implementation = symbol.getImpl\n"
-      content.add "    if implementation.lineInfoObj.filename == " &
+      content.add "    if symbol.owner.lineInfoObj.filename == " &
         source.nimStringLiteral & " and\n"
       content.add "        implementation.kind in {nnkProcDef, nnkFuncDef, " &
         "nnkMethodDef, nnkConverterDef} and\n"
@@ -1509,6 +1513,9 @@ proc binnyIteratorFactory(
       content.add "      result.add newLetStmt(genSym(nskLet, " &
         "\"binnyRoot\"), symbol)\n"
       content.add "\n" & keepMacro & "()\n"
+
+  if routines.len > 0:
+    content.add "\n{.pop.}\n"
 
   for index, routine in routines:
     if routine.thunkKey in result:
