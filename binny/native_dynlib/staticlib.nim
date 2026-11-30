@@ -59,6 +59,9 @@ type
     standIn*: bool
     ## Exported fields declared by the type itself, in declaration order.
     fieldNames*: seq[string]
+    ## Own fields with a default value: a Nim literal, ``sym:<name>`` for an
+    ## enum member, or "" when a stand-in cannot reproduce it.
+    fieldDefaults*: seq[tuple[name, value: string]]
 
   CDefinition = object
     nifSymbol: string
@@ -510,43 +513,99 @@ proc refObjectBase(declaration: Cursor): string =
   if not base.cursorIsNil:
     result = base.symName
 
-proc exportedFieldName(node: Cursor): string =
-  ## The name of an exported field definition (``name*`` or ``name* {.p.}``).
+proc fieldNameNode(node: Cursor): tuple[name: string, exported: bool] =
+  ## Reads ``name``, ``name*`` or either with pragmas from a field definition.
   var target = node
-  if target.tagIs("pragmaexpr"):
+  if target.tagIs("pragmax") or target.tagIs("pragmaexpr"):
     var child = target.childCursor()
     while child.hasMore and child.kind != TagLit:
       child.skip
     if not child.hasMore: return
     target = child
-  if not target.tagIs("postfix"): return
-  var child = target.childCursor()
-  while child.hasMore:
-    if child.tagIs("ident"):
-      let ident = child.findChildKind(Ident)
-      if not ident.cursorIsNil:
-        let name = ident.strVal
-        if name != "*": result = name
-    child.skip
+  if target.tagIs("ident"):
+    let ident = target.findChildKind(Ident)
+    if not ident.cursorIsNil: result.name = ident.strVal
+  elif target.tagIs("postfix"):
+    result.exported = true
+    var child = target.childCursor()
+    while child.hasMore:
+      if child.tagIs("ident"):
+        let ident = child.findChildKind(Ident)
+        if not ident.cursorIsNil and ident.strVal != "*":
+          result.name = ident.strVal
+      child.skip
+
+proc literalDefault(node: Cursor): string =
+  ## Renders a field default a stand-in can reproduce, or "".
+  if node.kind == Symbol:
+    let name = node.symName.semanticName
+    return if name in ["true", "false"]: name else: "sym:" & name
+  if node.kind != TagLit: return
+  case node.tagName
+  of "strlit", "rstrlit", "tripleStrlit":
+    let value = node.findChildKind(StrLit)
+    if not value.cursorIsNil: result = value.strVal.escape
+  of "intlit":
+    let value = node.findChildKind(IntLit)
+    if not value.cursorIsNil: result = $value.intVal
+  of "uintlit":
+    let value = node.findChildKind(UIntLit)
+    if not value.cursorIsNil: result = $value.uintVal & "'u64"
+  of "floatlit":
+    let value = node.findChildKind(FloatLit)
+    if not value.cursorIsNil:
+      let text = $value.floatVal
+      if text.allIt(it in {'0'..'9', '.', '-', 'e', 'E', '+'}): result = text
+  of "charlit":
+    let value = node.findChildKind(CharLit)
+    if not value.cursorIsNil:
+      result = "'\\x" & toHex(ord(value.charLit), 2) & "'"
+  else:
+    discard
+
+iterator ownFields(declaration: Cursor): tuple[name: string, exported: bool, default: Cursor] =
+  ## Top-level fields of a ``ref object`` declaration with their default node.
+  ## Fields in ``case`` and ``when`` sections are not visited.
+  let body = declaration.refObjectBody
+  if not body.cursorIsNil:
+    let records = body.findChildTag("reclist")
+    if not records.cursorIsNil:
+      var definition = records.childCursor()
+      while definition.hasMore:
+        if definition.tagIs("identdefs"):
+          var parts: seq[Cursor]
+          var child = definition.childCursor()
+          while child.hasMore:
+            parts.add child
+            child.skip
+          # (identdefs . . names... type default)
+          if parts.len >= 4:
+            for index in 2 ..< parts.len - 2:
+              let field = fieldNameNode(parts[index])
+              if field.name.len > 0:
+                yield (field.name, field.exported, parts[^1])
+        definition.skip
 
 proc exportedFieldNames(declaration: Cursor): seq[string] =
-  ## Exported top-level fields of a ``ref object`` declaration. Fields in
-  ## ``case`` branches stay private to the producer.
-  let body = declaration.refObjectBody
+  ## Exported top-level fields of a ``ref object`` declaration.
+  for field in declaration.ownFields:
+    if field.exported and field.name.allIt(it in IdentChars):
+      result.add field.name
+
+proc fieldDefaults(declaration: Cursor): seq[tuple[name, value: string]] =
+  for field in declaration.ownFields:
+    if not field.default.tagIs("empty"):
+      result.add (field.name, if field.exported: field.default.literalDefault else: "")
+
+proc aliasTarget(declaration: Cursor): string =
+  ## The type a plain ``Alias = Target`` declaration names, or "".
+  let source = declaration.findChildTag("type0")
+  if source.cursorIsNil: return
+  let body = source.findChildTag("ht")
   if body.cursorIsNil: return
-  let records = body.findChildTag("reclist")
-  if records.cursorIsNil: return
-  var definition = records.childCursor()
-  while definition.hasMore:
-    if definition.tagIs("identdefs"):
-      var child = definition.childCursor()
-      while child.hasMore:
-        if child.kind == TagLit:
-          let name = exportedFieldName(child)
-          if name.len > 0 and name.allIt(it in IdentChars):
-            result.add name
-        child.skip
-    definition.skip
+  # (ht <compiler type id> <declared symbol>)
+  let target = body.findLastChildKind(Symbol)
+  if not target.cursorIsNil: result = target.symName
 
 proc withInferredStandIns*(
     config: NativeExportConfig, nimcacheDir, sourceRoot, mainSource: string
@@ -562,6 +621,7 @@ proc withInferredStandIns*(
   type Candidate = tuple[symbol, name, base, source, module: string]
   var candidates: seq[Candidate]
   var standIns, configured, retainedModules: HashSet[string]
+  var aliases: Table[string, string]
   for path in semanticBifPaths(nimcacheDir):
     let identity = bifModuleSuffix(path)
     if active.len > 0 and identity notin active:
@@ -570,8 +630,13 @@ proc withInferredStandIns*(
     let source = module.readModuleSource().normalizedAbsolutePath
     let sourcePaths = sourceSelectorPaths(source, sourceRoot, compilerPaths)
     for symbol, visibility, declaration in module.declarations:
-      if visibility != ivExported or semanticModule(symbol) != identity or
+      if semanticModule(symbol) != identity or
           declaration.findChildTag("type").cursorIsNil:
+        continue
+      let target = declaration.aliasTarget
+      if target.len > 0:
+        aliases[symbol] = target
+      if visibility != ivExported:
         continue
       let name = symbol.semanticName
       let sourceType = declaration.findChildTag("type0")
@@ -591,6 +656,12 @@ proc withInferredStandIns*(
       let base = declaration.refObjectBase
       if base.len > 0:
         candidates.add (symbol, name, base, sourcePaths[0], identity)
+  # `ref object of Alias` names the alias; follow it to the declared base.
+  for candidate in candidates.mitems:
+    var seen: HashSet[string]
+    while candidate.base in aliases and candidate.base notin seen:
+      seen.incl candidate.base
+      candidate.base = aliases[candidate.base]
   var changed = true
   while changed:
     changed = false
@@ -653,6 +724,7 @@ proc nativeOpaqueExports*(
             subclassable: shared,
             standIn: standIn,
             fieldNames: if standIn: declaration.exportedFieldNames else: @[],
+            fieldDefaults: if standIn: declaration.fieldDefaults else: @[],
           )
     if matches.len != 1:
       fail(

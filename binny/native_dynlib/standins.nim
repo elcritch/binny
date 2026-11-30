@@ -21,9 +21,9 @@ type
     path: string
 
   Member = object
-    name, typeExpression: string
+    name, typeExpression, default: string
     offset, size: int
-    padding: bool
+    padding, aligned: bool
 
 proc fail(message: string) {.noreturn.} =
   raise newException(NativeStandInError, message)
@@ -141,8 +141,44 @@ macro binnyDeclaredIn(file: static string; body: untyped): untyped =
 
 """
 
+proc fieldDefault(typ: NativeType, field: NativeField, expression: string,
+    api: NativeApi): string =
+  ## The producer default of a mirrored field, spelled for the stand-in.
+  for (name, value) in typ.standInDefaults:
+    if name != field.name: continue
+    if value.startsWith("sym:"):
+      let member = value["sym:".len .. ^1]
+      let index = api.findType(field.typeSymbol)
+      if index >= 0 and api.types[index].kind == ntEnum and
+          api.types[index].enumValues.anyIt(it.name == member):
+        return expression & "." & nimIdentifier(member)
+    elif value.len > 0:
+      return value
+    fail("stand-in " & typ.name & " cannot reproduce the default of field " &
+      field.name & "; use a literal or enum default, or set it in a producer constructor")
+
+proc placeAlignment(members: var seq[Member], baseSize, payloadSize, alignment: int) =
+  ## Starts a member at the first payload offset with the producer's alignment.
+  ## Private storage may hide that boundary inside one padding span. When the
+  ## own fields have no such boundary, the base supplies the alignment.
+  if alignment <= 1: return
+  var boundary = ((baseSize + alignment - 1) div alignment) * alignment
+  while boundary < payloadSize:
+    for index, member in members:
+      if member.offset == boundary:
+        members[index].aligned = true
+        return
+      if member.padding and member.offset < boundary and
+          boundary < member.offset + member.size:
+        let tail = Member(offset: boundary, size: member.offset + member.size - boundary,
+          padding: true, aligned: true)
+        members[index].size = boundary - member.offset
+        members.insert(tail, index + 1)
+        return
+    boundary += alignment
+
 proc layoutMembers(typ: NativeType, probe: LayoutProbe, api: NativeApi,
-    names: Table[string, string], payloadSize, baseSize: int): seq[Member] =
+    names: Table[string, string], payloadSize, payloadAlignment, baseSize: int): seq[Member] =
   var mirrored: seq[Member]
   for fieldName in typ.standInFields:
     var field: NativeField
@@ -161,9 +197,16 @@ proc layoutMembers(typ: NativeType, probe: LayoutProbe, api: NativeApi,
     mirrored.add Member(
       name: fieldName,
       typeExpression: expression,
+      default: typ.fieldDefault(field, expression, api),
       offset: probe.call(typ.sharedHookPrefix & "FieldOffset_" & fieldName),
       size: probe.call(typ.sharedHookPrefix & "FieldSize_" & fieldName),
     )
+  # A padded field's initializer would never run for consumer-built objects.
+  for (name, _) in typ.standInDefaults:
+    if not mirrored.anyIt(it.name == name):
+      fail("stand-in " & typ.name & " cannot initialize field " & name &
+        ", which has a default but is private or has a type the bindings cannot " &
+        "spell; remove the default and set it in a producer constructor")
   mirrored.sort(proc(a, b: Member): int = cmp(a.offset, b.offset))
   var cursor = baseSize
   for member in mirrored:
@@ -176,9 +219,10 @@ proc layoutMembers(typ: NativeType, probe: LayoutProbe, api: NativeApi,
     cursor = member.offset + member.size
   if payloadSize > cursor:
     result.add Member(offset: cursor, size: payloadSize - cursor, padding: true)
+  result.placeAlignment(baseSize, payloadSize, payloadAlignment)
 
 proc standInDeclaration(typ: NativeType, api: NativeApi, names: Table[string, string],
-    probe: LayoutProbe, checks: var seq[string]): string =
+    probe: LayoutProbe, checks, loadChecks: var seq[string]): string =
   let prefix = typ.sharedHookPrefix
   let payloadSize = probe.call(prefix & "PayloadSize")
   let payloadAlignment = probe.call(prefix & "PayloadAlignment")
@@ -193,23 +237,21 @@ proc standInDeclaration(typ: NativeType, api: NativeApi, names: Table[string, st
       fail("stand-in " & typ.name & " inherits from " &
         typ.baseSemanticSymbol.symbolName & ", which must be RootObj, a stand-in, " &
         "or a subclassable type import")
-  result.add "    " & nimIdentifier(typ.name) & "* = ref object of " & base & "\n"
-  var alignmentPlaced = payloadAlignment <= 1
+  let typeName = nimIdentifier(typ.name)
+  result.add "    " & typeName & "* = ref object of " & base & "\n"
   var paddingIndex = 0
-  let members = typ.layoutMembers(probe, api, names, payloadSize, baseSize)
+  let members = typ.layoutMembers(probe, api, names, payloadSize, payloadAlignment, baseSize)
   for member in members:
-    var pragma = ""
-    if not alignmentPlaced and member.offset mod payloadAlignment == 0:
-      pragma = " {.align(" & $payloadAlignment & ").}"
-      alignmentPlaced = true
+    let pragma = if member.aligned: " {.align(" & $payloadAlignment & ").}" else: ""
     if member.padding:
       result.add "      binny" & typ.name & "Private" & $paddingIndex & pragma &
         ": array[" & $member.size & ", byte]\n"
       inc paddingIndex
     else:
       result.add "      " & nimIdentifier(member.name) & "*" & pragma & ": " &
-        member.typeExpression & "\n"
-  let payload = "typeof(default(" & nimIdentifier(typ.name) & ")[])"
+        member.typeExpression &
+        (if member.default.len > 0: " = " & member.default else: "") & "\n"
+  let payload = "typeof(default(" & typeName & ")[])"
   checks.add "  doAssert sizeof(" & payload & ") == " & $payloadSize
   checks.add "  doAssert alignof(" & payload & ") == " & $payloadAlignment
   for member in members:
@@ -217,8 +259,33 @@ proc standInDeclaration(typ: NativeType, api: NativeApi, names: Table[string, st
       checks.add "  doAssert offsetOf(" & payload & ", " & nimIdentifier(member.name) &
         ") == " & $member.offset
 
+  # A rebuilt library can move fields without changing the payload size.
+  # Compare the loaded library with this declaration before any objects cross.
+  template probe(name, suffix: string): string =
+    loadChecks.add "proc binny" & typeName & name & "(): int {.importc: " &
+      (prefix & suffix).escape & ", dynlib: nativeLibrary.}"
+    "binny" & typeName & name & "()"
+  var conditions = @[
+    probe("PayloadSize", "PayloadSize") & " == sizeof(" & payload & ")",
+    probe("PayloadAlignment", "PayloadAlignment") & " == alignof(" & payload & ")",
+    probe("BasePayloadSize", "BasePayloadSize") & " == " & $baseSize,
+  ]
+  for member in members:
+    if not member.padding:
+      let field = nimIdentifier(member.name)
+      conditions.add probe("Offset_" & member.name, "FieldOffset_" & member.name) &
+        " == offsetOf(" & payload & ", " & field & ")"
+      conditions.add probe("Size_" & member.name, "FieldSize_" & member.name) &
+        " == sizeof(default(" & payload & ")." & field & ")"
+  loadChecks.add "doAssert " & conditions.join(" and\n    ") & ",\n  " &
+    ("stand-in " & typ.name & " no longer matches the loaded library; " &
+      "regenerate the bindings and rebuild the consumer").escape
+
 proc enumDeclaration(typ: NativeType): string =
-  result.add "    " & nimIdentifier(typ.name) & "* = enum\n"
+  result.add "    " & nimIdentifier(typ.name) & "*"
+  if typ.size in [1'i64, 2, 4, 8]:
+    result.add " {.size: " & $typ.size & ".}"
+  result.add " = enum\n"
   for value in typ.enumValues:
     result.add "      " & nimIdentifier(value.name) & " = " & $value.ordinal & "\n"
 
@@ -269,6 +336,11 @@ proc generateStandIns*(
     for index in members:
       api.types[index].importModule = importPath
     inc groupIndex
+  for typ in api.types:
+    if typ.importModule.startsWith(standInModulePrefix):
+      fail("type " & typ.name & " would import " &
+        typ.importModule[standInModulePrefix.len .. ^1] &
+        ", which a stand-in replaces; select it in typeImports or opaqueTypes")
 
   var probe: LayoutProbe
   probe.open(libraryPath)
@@ -283,7 +355,7 @@ proc generateStandIns*(
     for symbol, expression in qualified:
       names[symbol] = expression.withoutQualifier(ownAlias)
     var modules: HashSet[string]
-    var declarations, checks, hooks: seq[string]
+    var declarations, checks, loadChecks, hooks: seq[string]
     for index in members:
       let typ = api.types[index]
       if typ.kind == ntEnum:
@@ -296,7 +368,7 @@ proc generateStandIns*(
           var expressibleVisit: HashSet[string]
           if api.expressible(part.field.typeSymbol, expressibleVisit):
             api.referencedModules(part.field.typeSymbol, modules, visiting)
-      declarations.add typ.standInDeclaration(api, names, probe, checks)
+      declarations.add typ.standInDeclaration(api, names, probe, checks, loadChecks)
       let prefix = typ.sharedHookPrefix
       hooks.add "proc " & prefix & "DestroyPayload(value: pointer) {.importc, dynlib: nativeLibrary.}\n" &
         "proc `=destroy`(value: typeof(default(" & nimIdentifier(typ.name) & ")[])) =\n" &
@@ -321,4 +393,6 @@ proc generateStandIns*(
     content.add hooks.join("\n")
     if checks.len > 0:
       content.add "\nstatic:\n" & checks.join("\n") & "\n"
+    if loadChecks.len > 0:
+      content.add "\n" & loadChecks.join("\n") & "\n"
     result.add (path, content)

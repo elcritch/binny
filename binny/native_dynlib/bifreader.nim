@@ -2393,8 +2393,18 @@ proc buildNativeApi(
   result.applyTypeImports(
     ordinary_imports, layouts, description.modules, nimcacheDir, sourceRoot, unmaterializedTypes
   )
+  # Name each stand-in's base by its imported declaration, even when the
+  # source inherits through an alias with its own compiler type ID.
+  var importedPayloads: Table[string, string]
+  for typ in result.types:
+    if typ.imported:
+      let payload = objectPayload(typ.typeId, layouts)
+      if payload.len > 0: importedPayloads[payload] = typ.typeId
   for typ in result.types.mitems:
     if typ.standIn and typ.baseTypeSymbol in layouts:
+      let payload = objectPayload(typ.baseTypeSymbol, layouts)
+      if payload in importedPayloads:
+        typ.baseTypeSymbol = importedPayloads[payload]
       var base = layouts[typ.baseTypeSymbol]
       if base.kind == "ref" and base.elementTypeSymbol in layouts:
         base = layouts[base.elementTypeSymbol]
@@ -2678,7 +2688,9 @@ proc buildNativeApi(
       for ancestor in objectAncestors(payload, layouts):
         if ancestor in opaqueRefPayloads: break
         let base = sharedRefPayloads.getOrDefault(ancestor)
-        if base.symbol.len > 0 and symbolModule(base.symbol) == symbolModule(typ.nifSymbol):
+        # A stand-in's module is replaced, so a sibling cannot reuse its import.
+        if base.symbol.len > 0 and symbolModule(base.symbol) == symbolModule(typ.nifSymbol) and
+            not base.module.startsWith(standInModulePrefix):
           typ.applyTypeImport(importType(typ.name, base.module), layouts)
           inferred = true
           break
@@ -2816,6 +2828,13 @@ proc buildNativeApi(
         collectReferencedType(
           typ.elementTypeSymbol, layouts, requiredTypes, skipInternalTypes, opaqueTypes
         )
+    # A stand-in spells its exported fields, even those no routine mentions.
+    if typ.standIn:
+      for part in typ.record:
+        if part.kind == nrField and part.field.exported:
+          collectReferencedType(
+            part.field.typeSymbol, layouts, requiredTypes, skipInternalTypes, opaqueTypes
+          )
 
   for procInfo in result.procs:
     collectReferencedType(
@@ -3021,6 +3040,7 @@ proc readBifNativeBindings*(
         typ.sharedHookPrefix = shared.hookPrefix
         typ.standIn = shared.standIn
         typ.standInFields = shared.fieldNames
+        typ.standInDefaults = shared.fieldDefaults
         matched = true
     if not matched:
       fail("subclassable native type was not imported: " & shared.typeName)

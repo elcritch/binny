@@ -171,7 +171,9 @@ The workflow uses and builds these files:
 
 ```text
 generated/producer_abi.nim         reconstructed native Nim bindings
+generated/producer_abi_standins/   replacement for widgets.nim (C backend)
 native_dynlib.json                 public-procedure exclusion config
+native_dynlib_widgets.json         the same, plus the Widget stand-in
 nimcache/c/libproducer.private.a   original hidden/private symbols
 nimcache/c/libproducer.a           selected symbols promoted
 nimcache/c/libproducer.exports     BIF-derived linker export control
@@ -202,8 +204,8 @@ symbols remain hidden.
 ## Subclass producer classes
 
 `widgets.nim` declares `Widget` and its descendant `Button` together with their
-implementation, as an ordinary module. One configuration line lets consumers
-subclass them:
+implementation, as an ordinary module. One configuration line in
+`native_dynlib_widgets.json` lets consumers subclass them:
 
 ```json
 {"name": "Widget", "source": "widgets.nim", "standIn": true}
@@ -236,8 +238,10 @@ cases:
 `Extent` is reconstructed in the generated bindings, which import the
 stand-in, so the stand-in cannot refer to it. Declaring `Extent` in another
 module and selecting it in `typeImports` would make the field real.
-The library and consumer must use ARC (`--mm:arc`), which is why this example
-no longer uses ORC. See the
+Subclassable types need the C backend and ARC. `config.nims` therefore builds
+the widgets, `native_dynlib_widgets.json` and `consumer_widgets.nim` only for
+the default C backend, under `--mm:arc`. With `BINNY_NATIVE_BACKEND=ic` the
+rest of the example builds under ORC as before. See the
 [shared native class hierarchies guide](../../docs/native-subclasses.md) for
 the remaining requirements.
 

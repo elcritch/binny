@@ -95,6 +95,7 @@ type
     ## identity. ``importModule`` names it once the generator places it.
     standIn*: bool
     standInFields*: seq[string] ## Exported own fields with producer layout probes.
+    standInDefaults*: seq[tuple[name, value: string]] ## See ``NativeOpaqueExport``.
     declaringSource*: string ## Absolute producer source of an imported type.
     baseSemanticSymbol*: string ## Declaration a stand-in inherits from.
     opaque*: bool

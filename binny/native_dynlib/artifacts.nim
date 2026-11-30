@@ -533,6 +533,8 @@ proc generateTypes(api: NativeApi, names: Table[string, string],
       pragmas.add "packed"
     if typ.union:
       pragmas.add "union"
+    if typ.kind == ntEnum and typ.size in [1'i64, 2, 4, 8]:
+      pragmas.add "size: " & $typ.size
     if pragmas.len > 0:
       result.add " {." & pragmas.join(", ") & ".}"
     result.add " = "

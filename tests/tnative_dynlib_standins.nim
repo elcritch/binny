@@ -23,8 +23,36 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
   let repo = currentSourcePath.parentDir.parentDir
   writeFile(temporary / "nim.cfg", "--path:" & repo.escape & "\n")
 
+  proc patch(path, old, new: string) =
+    let content = readFile(path)
+    doAssert old in content, path & " lacks " & old
+    writeFile(path, content.replace(old, new))
+
+  # Cover mirrored containers and defaults, private alignment, a sized enum
+  # and inheritance through an alias.
+  let types = temporary / "application/types.nim"
+  patch(types, "    name*: string\n", """    name*: string = "producer-default"
+    labels*: seq[string]
+    levels*: array[3, int]
+    aligned {.align: 32.}: int
+""")
+  patch(types, "type UnusedChoice* = enum", "type UnusedChoice* {.size: 8.} = enum")
+  writeFile(types, readFile(types) & """
+
+type
+  BaseAlias* = Base
+  AliasChild* = ref object of BaseAlias
+    note*: string
+""")
+  writeFile(temporary / "application/producer.nim",
+    readFile(temporary / "application/producer.nim") & """
+proc choice*(): UnusedChoice = secondChoice
+proc makeAliasChild*(): AliasChild = AliasChild(name: "alias", note: "via alias")
+proc labelCount*(x: Base): int = x.labels.len
+""")
+
   # `Base` becomes a stand-in. Its module is inferred, and its public
-  # descendant `ProducerChild` follows it without a configuration entry.
+  # descendants follow it without a configuration entry.
   var exports = parseFile(temporary / "exports.json")
   var imports = newJArray()
   for item in exports["typeImports"]:
@@ -38,15 +66,18 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
   var flags: seq[string]
   when defined(release):
     flags.add "-d:release"
-  discard run(@[compiler, "subtype", "--path:" & repo] & flags &
-    @[temporary / "application/producer.nim"])
+  let build = @[compiler, "subtype", "--path:" & repo] & flags &
+    @[temporary / "application/producer.nim"]
+  discard run(build)
 
   let standIn = readFile(temporary / "subtypes_abi_standins/0/types.nim")
   doAssert "Base* = ref object of RootObj" in standIn, standIn
   doAssert "ProducerChild* = ref object of Base" in standIn, standIn
   doAssert "name*" in standIn and "data*" in standIn, standIn
   doAssert "secret" notin standIn, "private fields stay opaque"
-  doAssert "UnusedChoice* = enum" in standIn, "enums move with their module"
+  doAssert "UnusedChoice* {.size: 8.} = enum" in standIn, "enums keep their size"
+  doAssert "AliasChild* = ref object of Base" in standIn, standIn
+  doAssert "binny-stand-in" notin readFile(temporary / "subtypes_abi_parts/runtime.nim")
 
   # The producer's source directory is deliberately absent from the path.
   discard run(@[
@@ -72,4 +103,20 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     except ValueError as error:
       doAssert "writeNativeBindings" in error.msg, error.msg
 
+  block reordered_library:
+    # A rebuilt library with moved fields must stop the old consumer at load.
+    let original = readFile(types)
+    patch(types, "    name*: string = \"producer-default\"\n    labels*: seq[string]\n",
+      "    labels*: seq[string]\n    name*: string = \"producer-default\"\n")
+    discard run(build)
+    let stale = execCmdEx(quoteShell(temporary / "standin_consumer"))
+    doAssert stale.exitCode != 0 and "no longer matches the loaded library" in stale.output,
+      stale.output
+    writeFile(types, original)
+
+  block unreproducible_default:
+    patch(types, "    secret: string\n", "    secret: string = \"hidden\"\n")
+    let failed = execCmdEx(quoteShellCommand(build))
+    doAssert failed.exitCode != 0 and "cannot initialize field secret" in failed.output,
+      failed.output
   completed = true

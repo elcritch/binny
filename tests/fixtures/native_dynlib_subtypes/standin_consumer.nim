@@ -65,7 +65,29 @@ proc opaqueDescendants() =
   inspect(addr baseCount, addr childCount)
   doAssert baseCount == 1 and childCount == 1
 
+# The test adds these declarations to the producer before building.
+type Sheet = ref object of Base
+  title: string
+
+proc mirroredFields() =
+  # A literal default, container fields and a private 32-byte aligned field.
+  let sheet = Sheet(labels: @["a", "b"], levels: [1, 2, 3], title: "t")
+  doAssert sheet.name == "producer-default"
+  doAssert labelCount(sheet) == 2
+  doAssert sheet.levels[2] == 3
+  setSecret(sheet, "aligned neighbour")
+  doAssert secretLength(sheet) == 17
+
+proc relocatedDeclarations() =
+  doAssert sizeof(UnusedChoice) == 8
+  doAssert choice() == secondChoice
+  let child = makeAliasChild()
+  doAssert child of AliasChild
+  doAssert Base(child).name == "alias" and child.note == "via alias"
+
 producerObjects()
 consumerObjects()
 opaqueDescendants()
+mirroredFields()
+relocatedDeclarations()
 echo "stand-in consumer OK"
