@@ -36,6 +36,8 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     levels*: array[3, int]
     aligned {.align: 32.}: int
     state*: UnusedChoice = UnusedChoice.secondChoice
+    choices*: set[UnusedChoice] = {firstChoice, secondChoice}
+    flags*: set[Flag] = {flagA, flagC}
     number*: uint8 = 7'u8
     pointerField*: pointer = nil
     when true:
@@ -47,8 +49,15 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
       second*: string
 """)
   # Fields name the enum, so declare it first, with a size and a display string.
+  # `Flag` lives in another module that is not imported, as merenda's
+  # `TableViewOption` does, so the bindings reconstruct it.
   patch(types, "type UnusedChoice* = enum\n  firstChoice, secondChoice\n", "")
-  writeFile(types, """type UnusedChoice* {.size: 8.} = enum
+  writeFile(temporary / "application/flags.nim",
+    "type Flag* = enum\n  flagA, flagB, flagC = \"see\"\n")
+  writeFile(types, """import flags
+export flags
+
+type UnusedChoice* {.size: 8.} = enum
   firstChoice, secondChoice = "Second choice"
 
 """ & readFile(types))
@@ -64,6 +73,7 @@ type
 proc choice*(): UnusedChoice = secondChoice
 proc makeAliasChild*(): AliasChild = AliasChild(name: "alias", note: "via alias")
 proc labelCount*(x: Base): int = x.labels.len
+proc hasFlag*(x: Base, flag: Flag): bool = flag in x.flags
 """)
 
   # `Base` becomes a stand-in. Its module is inferred, and its public

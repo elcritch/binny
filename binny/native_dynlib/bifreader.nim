@@ -1276,6 +1276,8 @@ proc readDefaultExpr(
     var literal: string
     case parts.kind
     of IntLit:
+      if typeOrdinal(typeSymbol) == ord(tyBool):
+        return NativeDefault(kind: ndLiteral, value: $(parts.intVal != 0))
       if typeOrdinal(typeSymbol) == ord(tyEnum):
         for member in layouts.getOrDefault(typeSymbol).enumValues:
           if member.ordinal == parts.intVal:
@@ -2783,6 +2785,16 @@ proc buildNativeApi(
   for item in description.procs:
     if not item.mayRaise:
       defaults.routines[item.nifSymbol] = true
+
+  # Stand-in field defaults are typed expressions like parameter defaults.
+  for typ in result.types.mitems:
+    if not typ.standIn: continue
+    let declaration = findSemanticDeclaration(modules, typ.nifSymbol)
+    if declaration.cursorIsNil: continue
+    for field in declaration.ownFields:
+      if field.exported and not field.default.tagIs("empty"):
+        typ.standInDefaultExprs.add (field.name,
+          readDefaultExpr(field.default, defaults, layouts))
 
   for item in description.procs:
     let nifSymbol = item.nifSymbol

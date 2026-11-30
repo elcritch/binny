@@ -27,9 +27,13 @@ The replacement contains the type, not its fields' implementation:
 - Exported fields remain real fields at their producer offsets when the
   bindings can spell their types: built-in types, types selected in
   `typeImports`, other stand-ins, and containers of these. Consumers read,
-  assign and construct them directly. Defaults that are literals (including
-  typed ones such as `7'u8`), `nil`, `true`/`false` or enum members carry
-  over.
+  assign and construct them directly. Defaults carry over when they are
+  built from literals (including typed ones such as `7'u8`), `nil`, enum
+  members, sets and conversions of types the bindings can spell, or
+  constants and calls selected in `defaultImports`.
+- Enums those fields use that are not selected in `typeImports`, such as a
+  `set[TableViewOption]` field's element, move to a generated
+  `binnyStandInEnums` module shared by the stand-ins and the bindings.
 - Private fields, and exported fields of other types, become padding. Use
   the producer's procedures to read or change them, as a native consumer
   would for private fields.

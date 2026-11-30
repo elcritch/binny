@@ -59,8 +59,9 @@ type
     standIn*: bool
     ## Exported fields declared by the type itself, in declaration order.
     fieldNames*: seq[string]
-    ## Own fields with a default value: a Nim literal, ``sym:<name>`` for an
-    ## enum member, or "" when a stand-in cannot reproduce it.
+    ## Own fields with a default value. The value is
+    ## ``standInDefaultCandidate`` for an exported top-level field, whose
+    ## expression the stand-in may reproduce, and "" otherwise.
     fieldDefaults*: seq[tuple[name, value: string]]
 
   CDefinition = object
@@ -98,6 +99,8 @@ const
 
 proc fail(message: string) {.noreturn.} =
   raise newException(NativeStaticLibError, message)
+
+const standInDefaultCandidate* = "exported"
 
 func semanticModule(symbol: string): string =
   let separator = symbol.rfind('.')
@@ -535,38 +538,7 @@ proc fieldNameNode(node: Cursor): tuple[name: string, exported: bool] =
           result.name = ident.strVal
       child.skip
 
-proc literalDefault(node: Cursor): string =
-  ## Renders a field default a stand-in can reproduce, or "". A typed literal
-  ## such as ``7'u8`` is spelled plainly; the field's type converts it.
-  if node.kind == Symbol:
-    let name = node.symName.semanticName
-    return if name in ["true", "false"]: name else: "sym:" & name
-  if node.kind != TagLit: return
-  let tag = node.tagName
-  if tag == "nil":
-    return "nil"
-  if not tag.endsWith("lit"): return
-  var child = node.childCursor()
-  while child.hasMore:
-    case child.kind
-    of StrLit:
-      return child.strVal.escape
-    of IntLit:
-      return $child.intVal
-    of UIntLit:
-      let value = child.uintVal
-      return if value > uint64(high(int64)): $value & "'u64" else: $value
-    of FloatLit:
-      let text = $child.floatVal
-      if text.allIt(it in {'0'..'9', '.', '-', 'e', 'E', '+'}): return text
-      return ""
-    of CharLit:
-      return "'\\x" & toHex(ord(child.charLit), 2) & "'"
-    else:
-      discard
-    child.skip
-
-iterator ownFields(declaration: Cursor): tuple[name: string, exported: bool, default: Cursor] =
+iterator ownFields*(declaration: Cursor): tuple[name: string, exported: bool, default: Cursor] =
   ## Top-level fields of a ``ref object`` declaration with their default node.
   ## Fields in ``case`` and ``when`` sections are not visited.
   let body = declaration.refObjectBody
@@ -611,8 +583,9 @@ proc collectDefaults(node: Cursor, conditional: bool,
       for index in 2 ..< parts.len - 2:
         let field = fieldNameNode(parts[index])
         if field.name.len > 0:
+          # The binding reader parses reproducible candidates' expressions.
           result.add (field.name,
-            if field.exported and not conditional: parts[^1].literalDefault else: "")
+            if field.exported and not conditional: standInDefaultCandidate else: "")
   of "recwhen":
     # Conditions arrive folded to `true` or `false`; only one branch exists
     # in the layout. An unfolded condition keeps every remaining branch.

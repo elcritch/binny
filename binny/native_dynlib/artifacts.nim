@@ -12,8 +12,8 @@ type
     value: string
     position: int
 
-  DefaultRenderContext = object
-    imports: seq[string]
+  DefaultRenderContext* = object
+    imports*: seq[string]
     routines: seq[string]
     eligibleRoutines: Table[string, NativeProc]
 
@@ -873,7 +873,7 @@ proc explicitNilOverloads(
     if occurrences[key] == 1 and key notin original and singleNilKey notin original:
       result.mgetOrPut(routine, @[]).add indices
 
-proc renderDefault(
+proc renderDefault*(
     expr: NativeDefault, names: Table[string, string], context: var DefaultRenderContext
 ): string =
   if expr.isNil:

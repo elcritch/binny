@@ -97,6 +97,7 @@ type
     standIn*: bool
     standInFields*: seq[string] ## Exported own fields with producer layout probes.
     standInDefaults*: seq[tuple[name, value: string]] ## See ``NativeOpaqueExport``.
+    standInDefaultExprs*: seq[tuple[name: string, expression: NativeDefault]]
     declaringSource*: string ## Absolute producer source of an imported type.
     baseSemanticSymbol*: string ## Declaration a stand-in inherits from.
     opaque*: bool

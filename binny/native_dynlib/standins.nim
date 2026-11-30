@@ -141,24 +141,35 @@ macro binnyDeclaredIn(file: static string; body: untyped): untyped =
 
 """
 
-proc fieldDefault(typ: NativeType, field: NativeField, expression: string,
-    api: NativeApi): string =
+proc spellableDefault(api: NativeApi, expr: NativeDefault): bool =
+  ## True when every type and routine in a default exists without the runtime,
+  ## which imports the stand-in. Imported constants and calls are allowed.
+  if expr.isNil: return false
+  case expr.kind
+  of ndCast, ndEnum:
+    var visiting: HashSet[string]
+    if not api.expressible(expr.typeSymbol, visiting): return false
+  of ndRoutine:
+    return false
+  else:
+    discard
+  for child in expr.children:
+    if not api.spellableDefault(child): return false
+  true
+
+proc fieldDefault(typ: NativeType, field: NativeField, api: NativeApi,
+    names: Table[string, string], context: var DefaultRenderContext): string =
   ## The producer default of a mirrored field, spelled for the stand-in.
-  let enumIndex = api.findType(field.typeSymbol)
-  let enumValues =
-    if enumIndex >= 0 and api.types[enumIndex].kind == ntEnum: api.types[enumIndex].enumValues
-    else: @[]
   for (name, value) in typ.standInDefaults:
     if name != field.name: continue
-    if enumValues.len > 0:
-      # The compiler folds `Kind.member` to its ordinal; spell the member.
-      for member in enumValues:
-        if value == "sym:" & member.name or value == $member.ordinal:
-          return expression & "." & nimIdentifier(member.name)
-    elif value.len > 0 and not value.startsWith("sym:"):
-      return value
+    if value.len > 0:
+      for (exprName, expression) in typ.standInDefaultExprs:
+        if exprName == name and api.spellableDefault(expression):
+          result = renderDefault(expression, names, context)
+          if result.len > 0: return
     fail("stand-in " & typ.name & " cannot reproduce the default of field " &
-      field.name & "; use a literal or enum default, or set it in a producer constructor")
+      field.name & "; its value must use literals, sets, enum members or " &
+      "conversions of types the bindings can spell, or be set in a producer constructor")
 
 proc placeAlignment(members: var seq[Member], baseSize, payloadSize, alignment: int) =
   ## Starts a member at the first payload offset with the producer's alignment.
@@ -181,7 +192,8 @@ proc placeAlignment(members: var seq[Member], baseSize, payloadSize, alignment: 
     boundary += alignment
 
 proc layoutMembers(typ: NativeType, probe: LayoutProbe, api: NativeApi,
-    names: Table[string, string], payloadSize, payloadAlignment, baseSize: int): seq[Member] =
+    names: Table[string, string], payloadSize, payloadAlignment, baseSize: int,
+    defaults: var DefaultRenderContext): seq[Member] =
   var mirrored: seq[Member]
   for fieldName in typ.standInFields:
     var field: NativeField
@@ -200,7 +212,7 @@ proc layoutMembers(typ: NativeType, probe: LayoutProbe, api: NativeApi,
     mirrored.add Member(
       name: fieldName,
       typeExpression: expression,
-      default: typ.fieldDefault(field, expression, api),
+      default: typ.fieldDefault(field, api, names, defaults),
       offset: probe.call(typ.sharedHookPrefix & "FieldOffset_" & fieldName),
       size: probe.call(typ.sharedHookPrefix & "FieldSize_" & fieldName),
     )
@@ -226,7 +238,8 @@ proc layoutMembers(typ: NativeType, probe: LayoutProbe, api: NativeApi,
   result.placeAlignment(baseSize, payloadSize, payloadAlignment)
 
 proc standInDeclaration(typ: NativeType, api: NativeApi, names: Table[string, string],
-    probe: LayoutProbe, checks, loadChecks: var seq[string]): string =
+    probe: LayoutProbe, checks, loadChecks: var seq[string],
+    defaults: var DefaultRenderContext): string =
   let prefix = typ.sharedHookPrefix
   let payloadSize = probe.call(prefix & "PayloadSize")
   let payloadAlignment = probe.call(prefix & "PayloadAlignment")
@@ -244,7 +257,8 @@ proc standInDeclaration(typ: NativeType, api: NativeApi, names: Table[string, st
   let typeName = nimIdentifier(typ.name)
   result.add "    " & typeName & "* = ref object of " & base & "\n"
   var paddingIndex = 0
-  let members = typ.layoutMembers(probe, api, names, payloadSize, payloadAlignment, baseSize)
+  let members = typ.layoutMembers(probe, api, names, payloadSize, payloadAlignment,
+    baseSize, defaults)
   for member in members:
     let pragma = if member.aligned: " {.align(" & $payloadAlignment & ").}" else: ""
     if member.padding:
@@ -293,6 +307,25 @@ proc enumDeclaration(typ: NativeType): string =
   for value in typ.enumValues:
     result.add "      " & nimIdentifier(value.name) & " = " & value.enumValueExpression & "\n"
 
+proc collectFieldEnums(api: NativeApi, symbol: string, found: var seq[int],
+    visiting: var HashSet[string]) =
+  ## Finds reconstructed enums a stand-in field uses, directly or as elements.
+  if symbol.len == 0 or symbol in visiting or builtinTypeId(symbol).len > 0: return
+  visiting.incl symbol
+  let index = api.findType(symbol)
+  if index < 0: return
+  let typ = api.types[index]
+  if typ.imported or builtinTypeId(typ.typeId).len > 0: return
+  if typ.kind == ntEnum:
+    if not typ.privateContractType and index notin found: found.add index
+    return
+  if typ.kind in {ntSequence, ntSet, ntArray, ntPointer, ntRef, ntUncheckedArray,
+      ntRange, ntImportedGeneric}:
+    api.collectFieldEnums(typ.elementTypeSymbol, found, visiting)
+    api.collectFieldEnums(typ.indexTypeSymbol, found, visiting)
+    for argument in typ.genericArguments:
+      api.collectFieldEnums(argument, found, visiting)
+
 proc generateStandIns*(
     api: var NativeApi, outputPath, libraryPath: string,
     libraryNameStrdefine = false,
@@ -340,6 +373,27 @@ proc generateStandIns*(
     for index in members:
       api.types[index].importModule = importPath
     inc groupIndex
+  # Enums carry no runtime identity. Declare those used by stand-in fields in a
+  # shared module that both the stand-ins and the runtime import, rather than
+  # in the runtime, which the stand-ins cannot import.
+  var fieldEnums: seq[int]
+  for typ in api.types:
+    if typ.standIn:
+      for part in typ.record:
+        if part.kind == nrField and part.field.name in typ.standInFields:
+          var visiting: HashSet[string]
+          api.collectFieldEnums(part.field.typeSymbol, fieldEnums, visiting)
+  if fieldEnums.len > 0:
+    let path = root / "binnyStandInEnums.nim"
+    let importPath = path.changeFileExt("").replace('\\', '/').escape
+    var content = "# Generated by nim_native_dynlib; do not edit.\n" &
+      "## Enums shared by the stand-ins and the generated runtime.\n\ntype\n"
+    for index in fieldEnums:
+      api.types[index].imported = true
+      api.types[index].exported = true
+      api.types[index].importModule = importPath
+      content.add api.types[index].enumDeclaration & "\n"
+    result.add (path, content)
   for typ in api.types:
     if typ.importModule.startsWith(standInModulePrefix):
       fail("type " & typ.name & " would import " &
@@ -361,6 +415,7 @@ proc generateStandIns*(
     var modules: HashSet[string]
     var declarations, checks, loadChecks, hooks: seq[string]
     var enumCount = 0
+    var defaults: DefaultRenderContext
     for index in members:
       let typ = api.types[index]
       if typ.kind == ntEnum:
@@ -375,7 +430,8 @@ proc generateStandIns*(
           var expressibleVisit: HashSet[string]
           if api.expressible(part.field.typeSymbol, expressibleVisit):
             api.referencedModules(part.field.typeSymbol, modules, visiting)
-      declarations.add typ.standInDeclaration(api, names, probe, checks, loadChecks)
+      declarations.add typ.standInDeclaration(api, names, probe, checks, loadChecks,
+        defaults)
       let prefix = typ.sharedHookPrefix
       hooks.add "proc " & prefix & "DestroyPayload(value: pointer) {.importc, dynlib: nativeLibrary.}\n" &
         "proc `=destroy`(value: typeof(default(" & nimIdentifier(typ.name) & ")[])) =\n" &
@@ -389,6 +445,8 @@ proc generateStandIns*(
       let name = nimIdentifier(module.importModuleName)
       content.add "import " & module &
         (if aliases[module] != name: " as " & aliases[module] else: "") & "\n"
+    for index, module in defaults.imports:
+      content.add "import " & module & " as binnyDefaultImport" & $index & "\n"
     content.add "\nconst nativeLibrary"
     if libraryNameStrdefine:
       content.add " {.strdefine.}"

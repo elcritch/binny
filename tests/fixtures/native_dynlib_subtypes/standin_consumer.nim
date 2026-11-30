@@ -84,6 +84,10 @@ proc reproducedDefaults() =
   doAssert sheet.number == 7
   doAssert sheet.pointerField.isNil
   doAssert $sheet.state == "Second choice"
+  doAssert sheet.choices == {firstChoice, secondChoice}
+  doAssert sheet.flags == {flagA, flagC}
+  doAssert hasFlag(sheet, flagC) and not hasFlag(sheet, flagB)
+  doAssert $flagC == "see"
 
 proc relocatedDeclarations() =
   doAssert sizeof(UnusedChoice) == 8
