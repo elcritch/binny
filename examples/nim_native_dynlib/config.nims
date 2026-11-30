@@ -24,7 +24,8 @@ var nativeBuild = initNativeDynlibBuildConfig(
   exportConfigPath = exampleDir / "native_dynlib.json",
   backend = producerBackend,
 )
-nativeBuild.nimArgs = @["--mm:orc", "-d:useMalloc"]
+# Subclassable and opaque references require ARC; ORC tracing is unsupported.
+nativeBuild.nimArgs = @["--mm:arc", "-d:useMalloc"]
 
 let
   consumerCache = nativeBuild.nativeBuildDir / "consumer"
@@ -91,7 +92,7 @@ proc buildConsumer() =
   runNim(
     [
       "c",
-      "--mm:orc",
+      "--mm:arc",
       "-d:useMalloc",
       "--nimcache:" & consumerCache,
       "--out:" & consumerBinary,
@@ -109,7 +110,7 @@ proc checkMoveOnlyBinding() =
       "c",
       "--hints:off",
       "--warnings:off",
-      "--mm:orc",
+      "--mm:arc",
       "-d:useMalloc",
       "--nimcache:" & consumerCache,
       "--out:" & (consumerCache / "consumer_copy_should_fail"),

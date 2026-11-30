@@ -30,6 +30,9 @@ type
     ## Re-exports the imported type from generated bindings unless disabled.
     exported*: bool
     subclassable*: bool ## Share an inheritable RootRef declaration across images.
+    ## Generate a stand-in declaration module instead of importing ``module``.
+    ## Implies ``subclassable``; consumers never compile the producer module.
+    standIn*: bool
 
   NativeOpaqueType* = object
     ## Exports a named type with private ABI-compatible storage, not its fields.
@@ -107,12 +110,27 @@ func includeIterator*(name: string, source = ""): NativeProcSelector =
   ## Selects ordinary exported inline iterators by declaring source and Nim name.
   includeProc(name, source)
 
-func importType*(name, module: string, exported = true, source = "", subclassable = false): NativeTypeImport =
+func moduleFromSource*(source: string): string =
+  ## Infers a Nim import path from a ``$pkg/`` or plain relative source
+  ## selector. Returns "" when the selector has globs or parent segments.
+  var path = source.replace('\\', '/')
+  if path.startsWith("$pkg/"):
+    path = path["$pkg/".len .. ^1]
+  if not path.endsWith(".nim") or '*' in path or path.startsWith("/") or
+      path.startsWith("../") or "/../" in path:
+    return ""
+  path[0 ..< path.len - ".nim".len]
+
+func importType*(name, module: string, exported = true, source = "",
+    subclassable = false, standIn = false): NativeTypeImport =
   ## Selects a generated type to reuse from an imported Nim module.
   ## Set ``exported`` to false to keep it private to the generated module.
+  ## An empty ``module`` is inferred from ``source``.
   NativeTypeImport(
-    name: name, module: module.replace('\\', '/'), exported: exported,
-    source: source.replace('\\', '/'), subclassable: subclassable
+    name: name,
+    module: (if module.len > 0: module else: moduleFromSource(source)).replace('\\', '/'),
+    exported: exported, source: source.replace('\\', '/'),
+    subclassable: subclassable or standIn, standIn: standIn,
   )
 
 func opaqueType*(name: string, source = ""): NativeOpaqueType =
@@ -153,8 +171,10 @@ proc validateTypeImport(typeImport: NativeTypeImport, description: string) =
     fail(description & " has an empty type name")
   if '`' in typeImport.name or '.' in typeImport.name or '/' in typeImport.name:
     fail(description & " names must be unqualified and omit backticks: " & typeImport.name)
-  if typeImport.module.len == 0:
-    fail(description & " has an empty module name")
+  if typeImport.module.len == 0 and not typeImport.standIn:
+    fail(description & " has an empty module name; give a module or a .nim source it can be inferred from")
+  if typeImport.standIn and typeImport.source.len == 0:
+    fail(description & " stand-in requires its declaring source")
   if typeImport.module.isAbsolute:
     fail(description & " module must be relative: " & typeImport.module)
   if typeImport.source.isAbsolute:
@@ -332,10 +352,10 @@ proc parseSelectors(root: JsonNode, field: string): seq[NativeProcSelector] =
 proc parseTypeImport(node: JsonNode, index: int): NativeTypeImport =
   let description = "typeImports[" & $index & "]"
   node.requireObject(description)
-  node.rejectUnknownFields(["name", "module", "export", "source", "subclassable"], description)
+  node.rejectUnknownFields(["name", "module", "export", "source", "subclassable", "standIn"], description)
   if not node.hasKey("name") or node["name"].kind != JString:
     fail(description & ".name must be a string")
-  if not node.hasKey("module") or node["module"].kind != JString:
+  if node.hasKey("module") and node["module"].kind != JString:
     fail(description & ".module must be a string")
   var exported = true
   if node.hasKey("export"):
@@ -346,9 +366,12 @@ proc parseTypeImport(node: JsonNode, index: int): NativeTypeImport =
     fail(description & ".source must be a string")
   if node.hasKey("subclassable") and node["subclassable"].kind != JBool:
     fail(description & ".subclassable must be a boolean")
-  result = importType(node["name"].getStr, node["module"].getStr, exported,
+  if node.hasKey("standIn") and node["standIn"].kind != JBool:
+    fail(description & ".standIn must be a boolean")
+  result = importType(node["name"].getStr, node.getOrDefault("module").getStr, exported,
     source = node.getOrDefault("source").getStr,
-    subclassable = node.getOrDefault("subclassable").getBool)
+    subclassable = node.getOrDefault("subclassable").getBool,
+    standIn = node.getOrDefault("standIn").getBool)
   result.validateTypeImport(description)
 
 proc loadNativeExportConfig*(path: string): NativeExportConfig =

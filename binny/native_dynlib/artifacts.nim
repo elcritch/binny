@@ -48,7 +48,7 @@ func nimIdentifier*(value: string): string =
   else:
     "`" & value.replace("`", "") & "`"
 
-func builtinTypeId(symbol: string): string =
+func builtinTypeId*(symbol: string): string =
   if not symbol.startsWith("`t"):
     return
   let dot = symbol.find('.')
@@ -80,7 +80,7 @@ func isBuiltinType(typ: NativeType): bool =
   (typ.kind != ntAlias and builtinTypeId(typ.typeId).len > 0) or
     (typ.kind == ntRange and typ.name in ["Natural", "Positive"])
 
-func simpleBuiltinType(symbol: string): string =
+func simpleBuiltinType*(symbol: string): string =
   case symbol
   of "bool", "char", "string", "cstring", "pointer", "int", "int8", "int16", "int32",
       "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float", "float32",
@@ -97,7 +97,7 @@ proc rangeExpression(typ: NativeType, base: string): string =
     raise newException(NativeArtifactError, "native ABI range has no resolved bounds: " & typ.name)
   "range[" & base & "(" & typ.rangeLow & ").." & base & "(" & typ.rangeHigh & ")]"
 
-func knownTypeExpression(symbol: string, names: Table[string, string]): string =
+func knownTypeExpression*(symbol: string, names: Table[string, string]): string =
   if symbol.len == 0:
     return
   if symbol in names:
@@ -186,15 +186,19 @@ proc arrayIndexExpression(
 
 proc nimType(symbol: string, names: Table[string, string]): string
 
-proc importAliases(api: NativeApi): Table[string, string] =
+func importModuleName*(module: string): string =
+  ## The module name of an import path, including a quoted absolute path.
+  module.strip(chars = {'"'}).rsplit('/', 1)[^1]
+
+proc importAliases*(api: NativeApi): Table[string, string] =
   var modules: seq[string]
   var counts: Table[string, int]
   for typ in api.types:
     if typ.importModule.len > 0 and typ.importModule notin modules:
       modules.add typ.importModule
-      counts.mgetOrPut(typ.importModule.rsplit('/', 1)[^1], 0).inc
+      counts.mgetOrPut(typ.importModule.importModuleName, 0).inc
   for index, module in modules:
-    let name = module.rsplit('/', 1)[^1]
+    let name = module.importModuleName
     result[module] = if counts[name] > 1: "binnyImport" & $index else: nimIdentifier(name)
 
 proc typeNames*(api: NativeApi, qualifyImports = false): Table[string, string] =
@@ -902,7 +906,7 @@ proc bindingImports*(api: NativeApi): seq[string] =
       continue
     if typ.importModule notin imports:
       imports.add typ.importModule
-      let module_name = nimIdentifier(typ.importModule.rsplit('/', 1)[^1])
+      let module_name = nimIdentifier(typ.importModule.importModuleName)
       result.add typ.importModule &
         (if aliases[typ.importModule] != module_name: " as " & aliases[typ.importModule] else: "")
 

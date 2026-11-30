@@ -80,6 +80,10 @@ type
 proc fail(message: string) {.noinline, noreturn.} =
   raise newException(NativeBifError, message)
 
+func standInModulePlaceholder*(source: string): string =
+  ## Marks an import that the binding writer replaces with a generated stand-in.
+  standInModulePrefix & source
+
 func symbolBase(symbol: string): string =
   let dot = symbol.find('.')
   if dot < 0:
@@ -2045,6 +2049,7 @@ proc applyTypeImport(
   typ.importModule = typeImport.module
   typ.imported = true
   typ.sharedRootRef = typeImport.subclassable
+  typ.standIn = typeImport.standIn
   typ.exported = typeImport.exported
 
   var equivalents: Table[string, bool]
@@ -2107,9 +2112,14 @@ proc applyTypeImports(
 
   for typeImport in typeImports:
     let selector = includeProc(typeImport.name, typeImport.source)
+    var typeImport = typeImport
     let abiIndex = matchingType(api.types, selector)
     if abiIndex >= 0:
+      let source = moduleSources.getOrDefault(symbolModule(api.types[abiIndex].nifSymbol))
+      if typeImport.standIn:
+        typeImport.module = standInModulePlaceholder(source)
       api.types[abiIndex].applyTypeImport(typeImport, layouts)
+      api.types[abiIndex].declaringSource = source
       continue
     # A projected declaration may use a public type with no emitted C layout.
     # Import the original Nim declaration even when no native routine uses it.
@@ -2120,6 +2130,7 @@ proc applyTypeImports(
     var typ = unmaterializedTypes[sourceIndex]
     unmaterializedTypes.delete sourceIndex
     typ.applyTypeImport(typeImport, layouts)
+    typ.declaringSource = moduleSources.getOrDefault(symbolModule(typ.nifSymbol))
     api.types.add typ
 
 proc configuredGenericImports(
@@ -2382,6 +2393,12 @@ proc buildNativeApi(
   result.applyTypeImports(
     ordinary_imports, layouts, description.modules, nimcacheDir, sourceRoot, unmaterializedTypes
   )
+  for typ in result.types.mitems:
+    if typ.standIn and typ.baseTypeSymbol in layouts:
+      var base = layouts[typ.baseTypeSymbol]
+      if base.kind == "ref" and base.elementTypeSymbol in layouts:
+        base = layouts[base.elementTypeSymbol]
+      typ.baseSemanticSymbol = base.semanticTypeSymbol
   var opaqueTypes = importedTypeSymbols(result, layouts)
   var selectedOpaqueTypes: Table[string, string]
   var hiddenOpaqueDependencies: Table[string, bool]
@@ -2980,12 +2997,14 @@ proc readBifNativeBindings*(
   let selectedTypes = compiledOpaqueExports(
     nimcacheDir, sourceRoot, sourcePath, exportConfig, includeShared = true
   )
+  let typeImports =
+    exportConfig.withInferredStandIns(nimcacheDir, sourceRoot, sourcePath).typeImports
   result.projections = selectedPublicNativeDeclarations(nimcacheDir, sourceRoot, sourcePath, exportConfig)
   result.api = buildNativeApi(
     nimcacheDir,
     bifPath,
     description,
-    exportConfig.typeImports,
+    typeImports,
     selectedTypes.filterIt(not it.subclassable),
     sourceRoot,
     exportConfig.defaultImports,
@@ -3000,6 +3019,8 @@ proc readBifNativeBindings*(
       if typ.nifSymbol == shared.nifSymbol and typ.imported:
         typ.sharedRootRef = true
         typ.sharedHookPrefix = shared.hookPrefix
+        typ.standIn = shared.standIn
+        typ.standInFields = shared.fieldNames
         matched = true
     if not matched:
       fail("subclassable native type was not imported: " & shared.typeName)

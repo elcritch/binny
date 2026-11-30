@@ -192,11 +192,54 @@ Or on macOS with:
 nm -gU nimcache/c/libproducer.dylib
 ```
 
-The list contains the 20 public procedures from `producer.nim` and
-`support.nim`, three custom ownership hooks required by public types, and
-one library-specific `NimMain` alias. Private procedures, the original
+The list contains the public procedures from `producer.nim`, `support.nim`
+and `widgets.nim`, three custom ownership hooks required by public types,
+layout and destructor probes for the subclassable widget classes, and one
+library-specific `NimMain` alias. Private procedures, the original
 `NimMain` name, generated default hooks, runtime helpers, and all other archive
 symbols remain hidden.
+
+## Subclass producer classes
+
+`widgets.nim` declares `Widget` and its descendant `Button` together with their
+implementation, as an ordinary module. One configuration line lets consumers
+subclass them:
+
+```json
+{"name": "Widget", "source": "widgets.nim", "standIn": true}
+```
+
+Binny writes `generated/producer_abi_standins/0/widgets.nim`, a replacement for
+`widgets.nim` that consumers compile instead. `Button` needs no entry: public
+descendants of a stand-in follow it. The consumer then declares its own class:
+
+```nim
+type Toggle = ref object of Button
+  on: bool
+
+let toggle = Toggle(name: "power", title: "Power")
+click(toggle)              # the producer treats it as a Button
+adopt(toggle)              # the producer can keep it...
+doAssert adoptedWidget(0) of Toggle   # ...and return it with its type
+```
+
+`consumer.nim` also checks that producer objects keep their runtime type and
+that downcasts are checked. Each field of a stand-in falls into one of three
+cases:
+
+| Field | In the producer | In the consumer |
+| --- | --- | --- |
+| `name*: string`, `title*: string` | exported, built-in type | a real field: read, assign, construct |
+| `clicks: int` | private | padding; call `clickCount` |
+| `extent*: Extent` | exported, but `Extent` is declared in `widgets.nim` | padding; call `widgetExtent` |
+
+`Extent` is reconstructed in the generated bindings, which import the
+stand-in, so the stand-in cannot refer to it. Declaring `Extent` in another
+module and selecting it in `typeImports` would make the field real.
+The library and consumer must use ARC (`--mm:arc`), which is why this example
+no longer uses ORC. See the
+[shared native class hierarchies guide](../../docs/native-subclasses.md) for
+the remaining requirements.
 
 ## How the build works
 

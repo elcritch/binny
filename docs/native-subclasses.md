@@ -1,6 +1,63 @@
 # Shared native class hierarchies
 
-A consumer can define a real Nim subtype of a producer's reference type when
+## Stand-in declarations
+
+Mark a producer's `ref object` type as a stand-in to let consumers subclass it
+without compiling, splitting or otherwise changing the module that declares it:
+
+```json
+{
+  "typeImports": [
+    {"name": "View", "source": "$pkg/myapi/views.nim", "standIn": true}
+  ]
+}
+```
+
+Binny writes a replacement module beside the bindings, for example
+`myapi_abi_standins/0/views.nim`. Consumers compile the replacement and never
+the producer's `views.nim`. Nim's `of` checks compare a token derived from
+the type and module names, the Nim package and the declaring file path. The
+replacement keeps the module file name and package, and its declarations
+report the producer's path, so the producer and consumer agree on each
+type's identity. Producer objects returned to the consumer keep their
+original type, and the producer recognizes consumer subclasses as its own.
+
+The replacement contains the type, not its fields' implementation:
+
+- Exported fields remain real fields at their producer offsets when the
+  bindings can spell their types: built-in types, types selected in
+  `typeImports`, other stand-ins, and containers of these. Consumers read,
+  assign and construct them directly.
+- Private fields, and exported fields of other types, become padding. Use
+  the producer's procedures to read or change them, as a native consumer
+  would for private fields.
+- Destroying an object runs the producer's destructor for its stand-in
+  part. Consumer subclasses add their own fields after it.
+
+Public `ref object` descendants of a stand-in become stand-ins themselves,
+so `Button(view)` and `ref object of Button` work without an entry. A
+descendant whose module also supplies other imported records becomes an
+opaque reference instead, because a replacement would hide those records.
+An explicit `opaqueTypes` or `typeImports` entry keeps its own treatment.
+Enums selected from the same module move into the replacement. Other
+imports from that module would compile the producer source again, so Binny
+reports them; select them as stand-ins or opaque types, or move them.
+
+A stand-in's base must be `RootObj`, another stand-in, or a subclassable
+type import. The bindings must be written inside the producer's Nim package
+(the directory tree of its `.nimble` file), because the package name is part
+of the identity. Binny reads payload sizes and field offsets from the built
+library while generating the bindings, so the library must exist then, and
+the generated modules contain the absolute path of the producer's source.
+Use `writeNativeBindings`; a single generated module cannot hold the
+replacements. When `module` is omitted from a type import, Binny infers it
+from a `$pkg/` or plain relative `.nim` source.
+
+The ABI checks and backend limits below apply to stand-ins too.
+
+## Shared declaration modules
+
+A consumer can also define a real Nim subtype of a producer's reference type when
 both compile the *same declaration module*. Put the full base object declaration
 in a small module distributed to both sides; it can contain private fields. The
 producer's implementation and concrete widgets remain in the library. Configure

@@ -1,6 +1,6 @@
 import std/tables
-import support
-export support
+import support, widgets
+export support, widgets
 
 type
   Vec2* = object
