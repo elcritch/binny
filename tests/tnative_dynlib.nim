@@ -636,6 +636,15 @@ block generated_module_declares_case_enums_before_records:
   doAssert generated.find("Kind* = enum") < generated.find("Config* = object")
   doAssert "case kind*: Kind\n    of empty:" in generated
 
+block internal_anonymous_types_do_not_require_client_layout_assertions:
+  let
+    hiddenRef = "`t22.1.fixture"
+    api = NativeApi(libraryName: "libfixture", initSymbol: "FixtureInit", types: @[
+      NativeType(kind: ntRef, nifSymbol: hiddenRef, typeId: hiddenRef,
+        elementTypeSymbol: "`t17.2.fixture", size: 8, alignment: 8),
+    ])
+  doAssert "FixtureInit" in generateBindingRuntime(api)
+
 block generated_module_reuses_imported_types:
   let api = NativeApi(
     libraryName: "libsample.so",

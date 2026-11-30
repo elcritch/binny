@@ -696,6 +696,10 @@ static:
     result.add "  when defined(gcOrc) or not (defined(gcArc) or defined(gcAtomicArc)):\n"
     result.add "    {.error: \"Binny exception bridging requires ARC or atomic ARC; ORC is not supported.\".}\n"
   for typ in types:
+    # Internal anonymous descriptors can have layout evidence without a
+    # corresponding client declaration. A public use still requires a name.
+    if typ.isAnonymousGenericType and typ.typeId notin names:
+      continue
     let typeName =
       if typ.isAnonymousGenericType:
         nimType(typ.typeId, names)
