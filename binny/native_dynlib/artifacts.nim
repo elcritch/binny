@@ -186,6 +186,11 @@ proc arrayIndexExpression(
 
 proc nimType(symbol: string, names: Table[string, string]): string
 
+func enumValueExpression*(value: NativeEnumValue): string =
+  ## The ordinal, with the member's custom `$` string when it has one.
+  if value.display.len > 0: "(" & $value.ordinal & ", " & value.display.escape & ")"
+  else: $value.ordinal
+
 func importModuleName*(module: string): string =
   ## The module name of an import path, including a quoted absolute path.
   module.strip(chars = {'"'}).rsplit('/', 1)[^1]
@@ -596,7 +601,7 @@ proc generateTypes(api: NativeApi, names: Table[string, string],
     of ntEnum:
       result.add "enum\n"
       for value in typ.enumValues:
-        result.add "    " & nimIdentifier(value.name) & " = " & $value.ordinal & "\n"
+        result.add "    " & nimIdentifier(value.name) & " = " & value.enumValueExpression & "\n"
       result.add "\n"
       continue
     if typ.baseTypeSymbol.len > 0:

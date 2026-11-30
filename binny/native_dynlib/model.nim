@@ -28,6 +28,7 @@ type
     name*: string
     nifSymbol*: string
     ordinal*: int64
+    display*: string ## Custom `$` string, when the declaration gives one.
 
   NativeField* = object
     name*: string

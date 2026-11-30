@@ -536,32 +536,35 @@ proc fieldNameNode(node: Cursor): tuple[name: string, exported: bool] =
       child.skip
 
 proc literalDefault(node: Cursor): string =
-  ## Renders a field default a stand-in can reproduce, or "".
+  ## Renders a field default a stand-in can reproduce, or "". A typed literal
+  ## such as ``7'u8`` is spelled plainly; the field's type converts it.
   if node.kind == Symbol:
     let name = node.symName.semanticName
     return if name in ["true", "false"]: name else: "sym:" & name
   if node.kind != TagLit: return
-  case node.tagName
-  of "strlit", "rstrlit", "tripleStrlit":
-    let value = node.findChildKind(StrLit)
-    if not value.cursorIsNil: result = value.strVal.escape
-  of "intlit":
-    let value = node.findChildKind(IntLit)
-    if not value.cursorIsNil: result = $value.intVal
-  of "uintlit":
-    let value = node.findChildKind(UIntLit)
-    if not value.cursorIsNil: result = $value.uintVal & "'u64"
-  of "floatlit":
-    let value = node.findChildKind(FloatLit)
-    if not value.cursorIsNil:
-      let text = $value.floatVal
-      if text.allIt(it in {'0'..'9', '.', '-', 'e', 'E', '+'}): result = text
-  of "charlit":
-    let value = node.findChildKind(CharLit)
-    if not value.cursorIsNil:
-      result = "'\\x" & toHex(ord(value.charLit), 2) & "'"
-  else:
-    discard
+  let tag = node.tagName
+  if tag == "nil":
+    return "nil"
+  if not tag.endsWith("lit"): return
+  var child = node.childCursor()
+  while child.hasMore:
+    case child.kind
+    of StrLit:
+      return child.strVal.escape
+    of IntLit:
+      return $child.intVal
+    of UIntLit:
+      let value = child.uintVal
+      return if value > uint64(high(int64)): $value & "'u64" else: $value
+    of FloatLit:
+      let text = $child.floatVal
+      if text.allIt(it in {'0'..'9', '.', '-', 'e', 'E', '+'}): return text
+      return ""
+    of CharLit:
+      return "'\\x" & toHex(ord(child.charLit), 2) & "'"
+    else:
+      discard
+    child.skip
 
 iterator ownFields(declaration: Cursor): tuple[name: string, exported: bool, default: Cursor] =
   ## Top-level fields of a ``ref object`` declaration with their default node.
@@ -592,10 +595,65 @@ proc exportedFieldNames(declaration: Cursor): seq[string] =
     if field.exported and field.name.allIt(it in IdentChars):
       result.add field.name
 
+proc collectDefaults(node: Cursor, conditional: bool,
+    result: var seq[tuple[name, value: string]]) =
+  ## Records field defaults. Fields in an active ``when`` branch or a ``case``
+  ## section are padding in a stand-in, so their defaults are unreproducible.
+  if node.kind != TagLit: return
+  case node.tagName
+  of "identdefs":
+    var parts: seq[Cursor]
+    var child = node.childCursor()
+    while child.hasMore:
+      parts.add child
+      child.skip
+    if parts.len >= 4 and not parts[^1].tagIs("empty"):
+      for index in 2 ..< parts.len - 2:
+        let field = fieldNameNode(parts[index])
+        if field.name.len > 0:
+          result.add (field.name,
+            if field.exported and not conditional: parts[^1].literalDefault else: "")
+  of "recwhen":
+    # Conditions arrive folded to `true` or `false`; only one branch exists
+    # in the layout. An unfolded condition keeps every remaining branch.
+    var branch = node.childCursor()
+    while branch.hasMore:
+      if branch.tagIs("elif"):
+        var condition: Cursor
+        var records: Cursor
+        var child = branch.childCursor()
+        var index = 0
+        while child.hasMore:
+          if index == 2: condition = child
+          if child.tagIs("reclist"): records = child
+          inc index
+          child.skip
+        let decided = not condition.cursorIsNil and condition.kind == Symbol and
+          condition.symName.semanticName in ["true", "false"]
+        let active = not decided or condition.symName.semanticName == "true"
+        if active and not records.cursorIsNil:
+          collectDefaults(records, true, result)
+        if decided and active: return
+      elif branch.tagIs("else"):
+        let records = branch.findChildTag("reclist")
+        if not records.cursorIsNil:
+          collectDefaults(records, true, result)
+      branch.skip
+  of "reclist", "reccase", "of", "else", "elif":
+    let nested = conditional or node.tagName != "reclist"
+    var child = node.childCursor()
+    while child.hasMore:
+      collectDefaults(child, nested, result)
+      child.skip
+  else:
+    discard
+
 proc fieldDefaults(declaration: Cursor): seq[tuple[name, value: string]] =
-  for field in declaration.ownFields:
-    if not field.default.tagIs("empty"):
-      result.add (field.name, if field.exported: field.default.literalDefault else: "")
+  let body = declaration.refObjectBody
+  if body.cursorIsNil: return
+  let records = body.findChildTag("reclist")
+  if not records.cursorIsNil:
+    collectDefaults(records, false, result)
 
 proc aliasTarget(declaration: Cursor): string =
   ## The type a plain ``Alias = Target`` declaration names, or "".

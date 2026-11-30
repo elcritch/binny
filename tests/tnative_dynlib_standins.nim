@@ -35,8 +35,23 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     labels*: seq[string]
     levels*: array[3, int]
     aligned {.align: 32.}: int
+    state*: UnusedChoice = UnusedChoice.secondChoice
+    number*: uint8 = 7'u8
+    pointerField*: pointer = nil
+    when true:
+      activeNote*: string
+    case variant*: UnusedChoice
+    of firstChoice:
+      first*: int
+    of secondChoice:
+      second*: string
 """)
-  patch(types, "type UnusedChoice* = enum", "type UnusedChoice* {.size: 8.} = enum")
+  # Fields name the enum, so declare it first, with a size and a display string.
+  patch(types, "type UnusedChoice* = enum\n  firstChoice, secondChoice\n", "")
+  writeFile(types, """type UnusedChoice* {.size: 8.} = enum
+  firstChoice, secondChoice = "Second choice"
+
+""" & readFile(types))
   writeFile(types, readFile(types) & """
 
 type
@@ -114,9 +129,18 @@ proc labelCount*(x: Base): int = x.labels.len
       stale.output
     writeFile(types, original)
 
-  block unreproducible_default:
-    patch(types, "    secret: string\n", "    secret: string = \"hidden\"\n")
-    let failed = execCmdEx(quoteShellCommand(build))
-    doAssert failed.exitCode != 0 and "cannot initialize field secret" in failed.output,
-      failed.output
+  block unreproducible_defaults:
+    # Consumer-built objects would skip these initializers.
+    let original = readFile(types)
+    for (old, new, field) in [
+      ("    secret: string\n", "    secret: string = \"hidden\"\n", "secret"),
+      ("      activeNote*: string\n", "      activeNote*: string = \"on\"\n", "activeNote"),
+      ("    case variant*: UnusedChoice\n",
+        "    case variant*: UnusedChoice = secondChoice\n", "variant"),
+    ]:
+      patch(types, old, new)
+      let failed = execCmdEx(quoteShellCommand(build))
+      doAssert failed.exitCode != 0 and "cannot initialize field " & field in failed.output,
+        failed.output
+      writeFile(types, original)
   completed = true

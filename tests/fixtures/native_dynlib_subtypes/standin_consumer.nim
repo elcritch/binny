@@ -78,6 +78,13 @@ proc mirroredFields() =
   setSecret(sheet, "aligned neighbour")
   doAssert secretLength(sheet) == 17
 
+proc reproducedDefaults() =
+  let sheet = Sheet()
+  doAssert sheet.state == secondChoice
+  doAssert sheet.number == 7
+  doAssert sheet.pointerField.isNil
+  doAssert $sheet.state == "Second choice"
+
 proc relocatedDeclarations() =
   doAssert sizeof(UnusedChoice) == 8
   doAssert choice() == secondChoice
@@ -89,5 +96,6 @@ producerObjects()
 consumerObjects()
 opaqueDescendants()
 mirroredFields()
+reproducedDefaults()
 relocatedDeclarations()
 echo "stand-in consumer OK"

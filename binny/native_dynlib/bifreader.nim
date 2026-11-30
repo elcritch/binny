@@ -225,7 +225,22 @@ proc bifEnum(node: Cursor): seq[NativeEnumValue] =
         )
         inc nextOrdinal
     of TagLit:
-      if children.tagName == "sd" and not children.findChildTag("enumfield").cursorIsNil:
+      if children.tagName == "efld":
+        # Source form of `name = value`, `name = "display"` or both.
+        var value = NativeEnumValue(ordinal: nextOrdinal)
+        let name = children.findChildKind(Symbol)
+        if not name.cursorIsNil:
+          value.name = symbolBase(name.symName)
+          value.nifSymbol = name.symName
+          let ordinal = children.findDescendantTag("intlit")
+          if not ordinal.cursorIsNil and not ordinal.findChildKind(IntLit).cursorIsNil:
+            value.ordinal = ordinal.findChildKind(IntLit).intVal
+          let display = children.findDescendantTag("strlit")
+          if not display.cursorIsNil and not display.findChildKind(StrLit).cursorIsNil:
+            value.display = display.findChildKind(StrLit).strVal
+          result.add value
+          nextOrdinal = value.ordinal + 1
+      elif children.tagName == "sd" and not children.findChildTag("enumfield").cursorIsNil:
         var value = NativeEnumValue(ordinal: -1)
         var fields = children.childCursor()
         var sawMarker = false
@@ -239,6 +254,9 @@ proc bifEnum(node: Cursor): seq[NativeEnumValue] =
           of TagLit:
             if fields.tagName == "enumfield":
               sawMarker = true
+            elif fields.tagName == "strlit" and sawMarker:
+              let display = fields.findChildKind(StrLit)
+              if not display.cursorIsNil: value.display = display.strVal
           of IntLit:
             if sawMarker:
               if integerIndex == 1:

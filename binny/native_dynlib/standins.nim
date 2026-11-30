@@ -144,15 +144,18 @@ macro binnyDeclaredIn(file: static string; body: untyped): untyped =
 proc fieldDefault(typ: NativeType, field: NativeField, expression: string,
     api: NativeApi): string =
   ## The producer default of a mirrored field, spelled for the stand-in.
+  let enumIndex = api.findType(field.typeSymbol)
+  let enumValues =
+    if enumIndex >= 0 and api.types[enumIndex].kind == ntEnum: api.types[enumIndex].enumValues
+    else: @[]
   for (name, value) in typ.standInDefaults:
     if name != field.name: continue
-    if value.startsWith("sym:"):
-      let member = value["sym:".len .. ^1]
-      let index = api.findType(field.typeSymbol)
-      if index >= 0 and api.types[index].kind == ntEnum and
-          api.types[index].enumValues.anyIt(it.name == member):
-        return expression & "." & nimIdentifier(member)
-    elif value.len > 0:
+    if enumValues.len > 0:
+      # The compiler folds `Kind.member` to its ordinal; spell the member.
+      for member in enumValues:
+        if value == "sym:" & member.name or value == $member.ordinal:
+          return expression & "." & nimIdentifier(member.name)
+    elif value.len > 0 and not value.startsWith("sym:"):
       return value
     fail("stand-in " & typ.name & " cannot reproduce the default of field " &
       field.name & "; use a literal or enum default, or set it in a producer constructor")
@@ -205,8 +208,9 @@ proc layoutMembers(typ: NativeType, probe: LayoutProbe, api: NativeApi,
   for (name, _) in typ.standInDefaults:
     if not mirrored.anyIt(it.name == name):
       fail("stand-in " & typ.name & " cannot initialize field " & name &
-        ", which has a default but is private or has a type the bindings cannot " &
-        "spell; remove the default and set it in a producer constructor")
+        ", which has a default but is private, declared in a `when` or `case` " &
+        "section, or of a type the bindings cannot spell; remove the default and " &
+        "set it in a producer constructor")
   mirrored.sort(proc(a, b: Member): int = cmp(a.offset, b.offset))
   var cursor = baseSize
   for member in mirrored:
@@ -287,7 +291,7 @@ proc enumDeclaration(typ: NativeType): string =
     result.add " {.size: " & $typ.size & ".}"
   result.add " = enum\n"
   for value in typ.enumValues:
-    result.add "      " & nimIdentifier(value.name) & " = " & $value.ordinal & "\n"
+    result.add "      " & nimIdentifier(value.name) & " = " & value.enumValueExpression & "\n"
 
 proc generateStandIns*(
     api: var NativeApi, outputPath, libraryPath: string,
@@ -356,10 +360,13 @@ proc generateStandIns*(
       names[symbol] = expression.withoutQualifier(ownAlias)
     var modules: HashSet[string]
     var declarations, checks, loadChecks, hooks: seq[string]
+    var enumCount = 0
     for index in members:
       let typ = api.types[index]
       if typ.kind == ntEnum:
-        declarations.add typ.enumDeclaration
+        # Enums come first: field defaults can name their members.
+        declarations.insert(typ.enumDeclaration, enumCount)
+        inc enumCount
         continue
       var visiting: HashSet[string]
       api.referencedModules(typ.baseTypeSymbol, modules, visiting)

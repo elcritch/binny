@@ -27,14 +27,17 @@ The replacement contains the type, not its fields' implementation:
 - Exported fields remain real fields at their producer offsets when the
   bindings can spell their types: built-in types, types selected in
   `typeImports`, other stand-ins, and containers of these. Consumers read,
-  assign and construct them directly. Literal and enum defaults carry over.
+  assign and construct them directly. Defaults that are literals (including
+  typed ones such as `7'u8`), `nil`, `true`/`false` or enum members carry
+  over.
 - Private fields, and exported fields of other types, become padding. Use
   the producer's procedures to read or change them, as a native consumer
   would for private fields.
 - Destroying an object runs the producer's destructor for its stand-in
   part. Consumer subclasses add their own fields after it.
 - A field default the replacement cannot reproduce stops generation: a
-  private field's default, or a default that is not a literal or enum member.
+  default on a private field, on a field in a `when` or `case` section
+  (including a `case` discriminator), or one that is another expression.
   Consumer-built objects would otherwise skip it. Set such values in a
   producer constructor or initializer instead.
 
@@ -50,7 +53,7 @@ descendant whose module also supplies other imported records becomes an
 opaque reference instead, because a replacement would hide those records.
 An explicit `opaqueTypes` or `typeImports` entry keeps its own treatment.
 Enums selected from the same module move into the replacement with their
-size. Other
+size and custom `$` strings. Other
 imports from that module would compile the producer source again, so Binny
 reports them; select them as stand-ins or opaque types, or move them.
 
