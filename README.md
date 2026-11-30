@@ -1,41 +1,96 @@
 # Binny
 
-Binny provides tools for interacting with binaries including generating Nim native dynamic libraries. Additionally it supports ELF parsing tools and SFrame support.
+Binny turns an ordinary Nim library into a native dynamic library plus strongly
+typed Nim bindings, straight from compiler metadata. There are no `exportc`
+pragmas, C shims or hand-written wrappers. Public `proc name*` declarations are
+the API, and consumers keep using real Nim types, down to subclassing the
+library's classes.
 
-Build native Nim dynamic libraries and strongly typed Nim bindings from compiler metadata—without C export shims or export pragmas.
+```nim
+# In the library: ordinary Nim, compiled once into libwidgets.dylib.
+type
+  Widget* = ref object of RootObj
+    name*: string
+    clicks: int
+  Button* = ref object of Widget
+    title*: string
 
-Binny turns ordinary public Nim routines (`proc name*`) into a filtered native dynamic-library API. It reads semantic BIF to identify the public surface, matches those declarations to their exact backend symbols, and reconstructs the Nim types and ownership hooks needed by consumers.
+proc click*(widget: Widget) = inc widget.clicks
+proc clickCount*(widget: Widget): int = widget.clicks
+proc isButton*(widget: Widget): bool = widget of Button
+```
 
-The native-library workflow is experimental. The no-pragma archive promotion
-supports 64-bit Mach-O on macOS, little-endian ELF64 on Linux and FreeBSD, and
-64-bit PE/COFF on Windows with MinGW.
+```nim
+# In an application: imports the generated bindings, not the library source.
+import generated/widgets_abi
 
-Use [Nim 2.4.2](https://github.com/nim-lang/Nim/releases/tag/v2.4.2) with
-`--genBif` support and the companion `nifler` and `nifmake` tools.
+# `Widget` is configured as a stand-in, so its classes can be subclassed.
+type Toggle = ref object of Button
+  on: bool
 
-Binny imports the compiler type definitions from the Nim installation used
-to build it. This lets the BIF reader materialize serialized definitions as
-Nim `PType` nodes and use the compiler's `sonsImpl` rules for arrays,
-containers, and generic instances. The installation must include the
-`compiler/` sources. If your distribution omits the NIF tools, build
-`nifler/nifler.nim` and `nifmake/nifmake.nim` from its bundled
-`dist/nimony/src` directory and place the binaries alongside the compiler.
+let toggle = Toggle(name: "power", title: "Power")
+click(toggle)                        # runs in the library
+doAssert clickCount(toggle) == 1
+doAssert isButton(toggle)            # the library sees a Button
+```
 
-## Why try it?
+Binny also includes ELF, DWARF and SFrame tooling; see
+[Other binary tooling](#other-binary-tooling).
 
-- Keep Nim's `*` marker as the source of truth for the public API.
-- Export native Nim routines without `exportc` or producer
-  wrappers.
-- Preserve objects, refs, inheritance, case objects, containers, and custom
-  ownership hooks in generated bindings.
-- Export only the BIF-selected procedures and required runtime entry points.
-- Exclude public procedures with exact or `*`-glob source/name selectors.
-- Reuse compatible third-party ABI types in generated bindings with layout checks.
-- Give each library its own initializer name, such as
-  `libproducer_NimMain_pro47ngcy1`.
-- Use the original Nim implementations instead of generating forwarding code.
+> The native-library workflow is experimental. Producer and consumer must be
+> built with the same Nim compiler and ABI settings; the generated bindings
+> check this when the library loads.
 
-## Try the native dynlib example
+## Highlights
+
+- **No export pragmas.** Nim's `*` marker is the source of truth. Binny reads
+  the compiler's semantic BIF, roots the selected routines, promotes only their
+  symbols and links a filtered library with its own initializer, such as
+  `libproducer_NimMain_pro47ngcy1`. The original Nim implementations run; no
+  forwarding code is generated for ordinary procedures.
+- **Real Nim types in the bindings.** Objects, refs, inheritance, case objects,
+  enums, sets, arrays, sequences, tuples, ranges, distinct types and custom
+  ownership hooks are reconstructed with layout checks, and standard containers
+  such as `Table` and `Option` are imported from the standard library.
+- **Subclass library classes.** Mark a `ref object` base as a stand-in and
+  consumers can write `ref object of View`. The library stores, returns and
+  calls back into consumer subclasses, and `of`, checked downcasts, destructors
+  and exported fields work across the boundary. The producer module needs no
+  edits: Binny generates a replacement declaration with the producer's runtime
+  type identity, and picks up public subclasses automatically.
+- **Opaque handles.** Keep implementation records private while consumers pass
+  them around, upcast them and test them with `of`. Subclasses of an opaque
+  type are inferred too.
+- **Bindings shaped like your modules.** Generate one binding module per public
+  facade, so `import mylib/controls` reads the same against source or the
+  library.
+- **Templates, iterators and declarations.** Project exported templates, inline
+  iterators and registered Nim declarations. Their bodies expand in the
+  consumer while the work runs in the library.
+- **Defaults and exceptions carry over.** Default arguments and field defaults
+  are reproduced in the bindings, and `CatchableError`s raised in the library
+  re-raise in the consumer with their types intact.
+- **Checked at load time.** The bindings compare the Nim and ARC configuration,
+  type sizes and alignment, runtime type identity, and the field layout of
+  subclassable types with the loaded library before any object crosses the
+  boundary.
+
+## Requirements
+
+- [Nim 2.4.2](https://github.com/nim-lang/Nim/releases/tag/v2.4.2) with
+  `--genBif` support and the companion `nifler` and `nifmake` tools. If your
+  distribution omits the NIF tools, build `nifler/nifler.nim` and
+  `nifmake/nifmake.nim` from its bundled `dist/nimony/src` directory and place
+  the binaries next to the compiler.
+- The Nim installation's `compiler/` sources. Binny imports the compiler's type
+  definitions to read serialized types as Nim `PType` nodes.
+- 64-bit Mach-O on macOS, little-endian ELF64 on Linux and FreeBSD, or 64-bit
+  PE/COFF on Windows with MinGW.
+- `-d:useMalloc` and a matching memory manager on both sides. Plain exports work
+  with ARC, atomic ARC or ORC; opaque and subclassable types and the exception
+  bridge need ARC or atomic ARC.
+
+## Quick start
 
 With Nim 2.4.2 available as `nim`:
 
@@ -45,12 +100,9 @@ nim e2e
 ./consumer
 ```
 
-The `e2e` task builds an ordinary Nim producer as a static library, derives its
-public API from BIF, promotes only the selected symbols, links a dynamic library,
-generates `generated/producer_abi.nim`, and compiles the consumer. The resulting
-`./consumer` remains runnable afterward.
-
-Public producer declarations remain ordinary Nim code:
+`e2e` builds an ordinary Nim producer, derives its public API from BIF, links a
+filtered dynamic library, generates `generated/producer_abi.nim`, then compiles
+and runs the consumer. The producer is plain Nim:
 
 ```nim
 proc message*(): string =
@@ -61,36 +113,33 @@ proc sumNumbers*(numbers: openArray[int]): int =
     result += number
 ```
 
-Both procedures are included in the generated API because they are public;
-private implementation routines remain hidden. Consumer code imports the
-generated Nim module and calls the producer with ordinary Nim syntax:
+The consumer imports the generated module and calls it with ordinary syntax:
 
 ```nim
 import generated/producer_abi
 
 echo message()
+doAssert sumNumbers([3, 5, 8]) == 16
 ```
 
-See [the native dynlib example](examples/nim_native_dynlib/README.md) for the
-artifact layout, symbol inspection command, supported types, and complete build
-sequence.
+The example also subclasses producer widgets, shows which fields a subclass
+can use directly, and checks that move-only types reject copies. See
+[its README](examples/nim_native_dynlib/README.md) for the artifact layout and
+symbol inspection.
 
 ## Add Binny to a project
 
-Add Binny as an Atlas dependency:
+Add Binny as an Atlas dependency and resolve it:
 
 ```nim
 requires "https://github.com/elcritch/binny"
 ```
 
-Then resolve it:
-
 ```sh
 atlas install
 ```
 
-Import Binny's NimScript builder from `config.nims`, describe the producer, and
-add a task:
+Describe the producer in `config.nims` and add a task:
 
 ```nim
 import binny/native_dynlib/build
@@ -102,91 +151,202 @@ var nativeBuild = initNativeDynlibBuildConfig(
   bindingsPath = "generated/plugin_abi.nim",
   exportConfigPath = "binny.native.json",
 )
-nativeBuild.nimArgs = @["--mm:orc", "-d:useMalloc"]
+nativeBuild.nimArgs = @["--mm:arc", "-d:useMalloc"]
 
 task nativeDynlib, "Build the native library and its Nim bindings":
   nativeBuild.buildNativeDynlibAndBindings()
 ```
 
-Run it with `nim nativeDynlib`. Binny uses the normal `nim c` pipeline by
-default, performs both compiler passes, builds and promotes the archive, links
-and verifies the filtered dynamic library, then generates the consumer module.
-Set `backend = "ic"` in the constructor to use `nim ic` instead.
+`nim nativeDynlib` compiles the producer, roots and promotes the selected
+symbols, links and verifies the library, then writes the bindings. A bare
+`libraryName` gets `.dylib`, `.so` or `.dll`. `stageNativeDynlib("bin")` copies
+the library and writes matching bindings into a distribution directory. Set
+`libraryNameStrdefine = true` to let consumers override the library path with
+`-d:nativeLibrary=/path/to/library`.
 
-The builder also runs `nim dump --dump.format:json` with the producer arguments
-and records its `lib_paths`. Export selectors can therefore name dependency
-sources with `$pkg/` paths relative to their Nim import roots, regardless of
-whether those roots come from Atlas, Nimble, a local checkout, or explicit
-`--path` options.
+The builder records the producer's import roots from `nim dump`, so the
+configuration can name dependency sources with `$pkg/` paths whether they come
+from Atlas, Nimble, a checkout or `--path`. Binny uses `nim c` by default. The
+incremental backend (`backend = "ic"`) supports plain exports but not opaque or
+subclassable types.
 
-When `libraryName` has no extension, Binny appends `.dylib` on macOS, `.so`
-on Linux and FreeBSD, or `.dll` on Windows. Call
-`nativeBuild.stageNativeDynlib("bin")` to copy the
-library and generate a matching binding module in a distribution directory.
+## The export configuration
 
-### Generate bindings for individual modules
+Everything below lives in the JSON file passed as `exportConfigPath`.
 
-A producer can request additional import paths in its export configuration.
+| Key | Purpose |
+| --- | --- |
+| `includeProcs`, `excludeProcs` | Select public procedures. |
+| `requireMatches` | Fail on selectors that match nothing (on by default). |
+| `typeImports` | Reuse types from modules consumers compile, or make bases subclassable. |
+| `opaqueTypes` | Keep records private behind handles. |
+| `bindingModules`, `clientSources` | Shape the bindings like your public modules. |
+| `includeTemplates`, `includeIterators` | Project exported templates and inline iterators. |
+| `defaultImports` | Let defaults name constants and functions consumers can import. |
+| `excludeDeclarations` | Leave out registered declarations. |
+
+### Choose what to export
+
+Every public procedure becomes an export unless `includeProcs` narrows the set.
+`excludeProcs` removes entries:
+
+```json
+{
+  "includeProcs": [{"source": "$pkg/plugin/api/*.nim", "name": "*"}],
+  "excludeProcs": [{"source": "producer*.nim", "name": "ignored*"}]
+}
+```
+
+`source` and `name` accept `*` globs. Unprefixed paths are relative to the
+producer's source root, and `$pkg/` paths resolve against compiler import roots.
+Write quoted Nim names without backticks, such as `foo=` or `[]`. `paramTypes`
+selects one overload and `typeArgs` selects a generic instance; spell named
+types as `source.nim:Type`. Generic routines are exported through the instances
+the producer realizes. Instances with a `typedesc` parameter stay in the
+library, because that parameter exists only at compile time.
+
+### Share types with consumers
+
+`typeImports` makes the bindings import a type from a module consumers compile,
+instead of redeclaring it. Binny checks that the layouts match.
+
+```json
+{
+  "typeImports": [
+    {"name": "Rect", "source": "$pkg/bumpy.nim"},
+    {"name": "Color", "module": "chroma", "source": "$pkg/chroma/colortypes.nim"}
+  ]
+}
+```
+
+`module` is the consumer's import path. Leave it out when it follows from a
+`$pkg/` or plain relative `source`. Set `"export": false` to keep an import
+private to the bindings.
+
+### Subclass library classes
+
+Select a `ref object` base as a stand-in:
+
+```json
+{
+  "typeImports": [
+    {"name": "View", "source": "$pkg/mylib/views.nim", "standIn": true}
+  ]
+}
+```
+
+Binny writes a replacement for `views.nim` beside the bindings, and consumers
+compile it instead of the producer module. Nim's `of` checks compare a token
+built from the type and module names, the Nim package and the declaring file
+path, not from the fields. The replacement keeps the module name and package
+and reports the producer's path, so producer and consumer agree on every type's
+identity in both directions:
+
+```nim
+type Panel = ref object of View
+  title: string
+
+let root = newView()
+root.addSubview(Panel(title: "Inspector"))   # the library keeps the subclass
+doAssert root.subviews[0] of Panel           # and returns it with its type
+let button: View = newButton("OK")
+doAssert Button(button).title == "OK"        # checked downcast to a library class
+```
+
+Fields follow what a native consumer could do:
+
+| Field in the producer | In the consumer |
+| --- | --- |
+| Exported, with a type the bindings can spell | A real field at the producer's offset: read, assign, construct |
+| Private | Opaque padding; use the producer's procedures |
+| Exported, but its type exists only inside the library | Opaque padding |
+
+Types the bindings can spell include built-ins, `typeImports`, other stand-ins
+and containers of these. Enums such fields use are shared automatically.
+Defaults made of literals, enum members, sets, conversions and `defaultImports`
+carry over to objects the consumer constructs. A default the replacement cannot
+reproduce stops generation instead of being silently skipped.
+
+Public descendants of a stand-in that the producer uses become stand-ins too,
+including those that inherit through an alias, so `ref object of Button` and
+`Button(view)` work without further configuration. The library destroys the
+inherited part of every object it shares, and consumer subclasses add their
+own fields after it. When the library loads, each replacement compares its
+payload size, alignment and mirrored field offsets with the library, so a
+library rebuilt with a different layout stops the consumer instead of
+corrupting it.
+
+Stand-ins need the C backend, ARC, and bindings written inside the producer's
+Nim package (the directory tree of its `.nimble` file). Projects that already
+compile a shared declaration module on both sides can use
+`"subclassable": true` instead. Dispatch through Nim `method`s across the
+boundary also needs `--experimental:vtables` on both sides. Libraries that
+dispatch through per-object implementation tables, such as sigils agents, need
+nothing extra. The [native class hierarchies guide](docs/native-subclasses.md)
+covers the details.
+
+### Hide implementation types
+
+`opaqueTypes` keeps records private while consumers hold and pass them:
+
+```json
+{
+  "opaqueTypes": [
+    {"name": "Renderer", "source": "renderer.nim"},
+    {"name": "Animation", "source": "animations.nim"}
+  ]
+}
+```
+
+Selected types keep their public names and hide their fields. For a hierarchy,
+select the base: public, non-generic descendants the producer uses become
+opaque too. They convert implicitly to their opaque ancestors and support `of`
+and `toOpaque(value, Derived)` checked downcasts. The final release of a handle
+runs the producer's destructor, derived fields included. Opaque values (plain
+objects) delegate copies and destruction to the producer and keep their scalar
+and managed-field calling conventions.
+
+A generic type cannot be selected itself. Declare a named specialization, such
+as `FloatAnimation* = ValueAnimation[float32]`, and select that name. Opaque
+storage is specific to the producer's platform and build, so generate bindings
+for each target.
+
+### Shape bindings like your modules
+
+`bindingModules` generates one binding module per public facade:
 
 ```json
 {
   "bindingModules": {
     "plugin/bindings/app": ["app.nim"],
     "plugin/bindings/core": ["core.nim"]
-  }
-}
-```
-
-The keys name output modules relative to the generated binding. The source paths
-are relative to the producer's source root. Import each source module in the
-producer. Binny reads its public interface, including re-exports, and projects
-the selected ABI types and routines onto that path. Importing both headers uses
-one library initialization and the same type and overload declarations. Each
-module re-exports the shared `nativeLibrary` loader setting.
-Staging the library also generates these modules. Distribute the generated
-directory tree alongside the library.
-
-### Select exported templates and inline iterators
-
-Use `includeTemplates` to make an ordinary exported Nim template available in
-the generated binding. Select it by its declaring source and name. Each facade
-that publicly exports the template re-exports the same generated declaration.
-Use `includeIterators` with the same selector format for inline iterators.
-
-```json
-{
-  "includeTemplates": [
-    {"source": "timing.nim", "name": "withTiming"}
-  ]
-}
-```
-
-The body expands in the consumer. Select any producer procedures it calls through
-the usual native export configuration. This lets the template handle a caller's
-code block while the work inside a selected procedure runs in the library.
-
-### Include client source files
-
-Use `clientSources` for shared Nim source that needs to compile in a facade
-alongside its generated bindings. The files are included in order and can use
-types and routines available to the generated facade.
-
-```json
-{
-  "bindingModules": {"plugin/bindings/app": ["app.nim"]},
+  },
   "clientSources": {"plugin/bindings/app": ["appclient.nim"]}
 }
 ```
 
-Paths are relative to the producer source root. Keep the listed source files
-with the generated bindings when distributing them.
+Each module mirrors the public interface of its sources, including re-exports.
+Modules imported together share one library initialization and the same type
+and overload declarations. `clientSources` includes portable Nim source in a
+facade, in order, next to its generated bindings. Distribute the generated tree
+with the library.
 
-### Include Nim declarations in generated bindings
+### Templates, iterators and Nim declarations
 
-Use `nativeNim` for templates or macro invocations that consumers must compile
-as Nim source. The `shared` block stays in the producer module and appears in
-both the named `bindingModules` output and the aggregate binding. The optional
-`client` block supplies imports or aliases for the generated module.
+Select exported templates and inline iterators by source and name. Their
+bodies expand in the consumer, and the procedures they call run in the library:
+
+```json
+{
+  "includeTemplates": [{"source": "timing.nim", "name": "withTiming"}],
+  "includeIterators": [{"source": "rows.nim", "name": "visibleRows"}]
+}
+```
+
+For declarations consumers must compile as Nim source, such as macro
+invocations, use `nativeNim` blocks or register a declaration with its producer
+symbol. Binny projects a registered declaration through every facade that
+exports that symbol:
 
 ```nim
 import binny/native_dynlib/declarations
@@ -194,75 +354,24 @@ import binny/native_dynlib/declarations
 nativeNim("plugin/bindings/app"):
   shared:
     template activeWindowTitle*(): string = getTitle(activeWindow())
-```
 
-Generated declarations can refer to the types and routines bound for the named
-module. The producer must also have any names used in the `shared` block in
-scope. Calls from a generated template use the same dynamic library as ordinary
-bound routines.
-
-A DSL can use `registerNativeNim(symbol, body)` when it expands a declaration
-to associate client code with that symbol. A facade already listed as a source
-in `bindingModules` can select those declarations directly. Binny resolves
-the destination from the facade and emits the selected symbols in order.
-
-```nim
-import binny/native_dynlib/declarations
-import ./contracts
-
-nativeNim:
-  project:
-    contracts.WidgetEvents
-```
-
-### Project public declarations automatically
-
-Register the source for a native contract with its typed producer symbol.
-Binny projects the declaration through every configured facade that publicly
-exports that exact symbol. Without `bindingModules`, it uses the producer's
-own public interface. A declaration shared by several facades keeps one Nim
-symbol in the generated bindings.
-
-```nim
 let messageContract* = "message"
-
 registerPublicNativeNim(messageContract, Message):
   template heading*(message: Message): string = message.title
 ```
 
-List signature types and any prerequisite registrations after the symbol.
-Binny retains signature types even when no selected native procedure uses
-them. It imports prerequisite declarations into the dependent contract's
-module and re-exports them only through facades that expose them. The client
-body may import independent modules available to consumers.
+`excludeDeclarations` leaves out a registered declaration by `name`, optional
+`source` and optional `bindingModule`. Use `writeNativeBindings` when selected
+declarations have private prerequisites.
 
-`excludeDeclarations` entries select a declaration by `name` and optional
-`source`, with the same path and glob rules as `excludeProcs`. An optional
-`bindingModule` limits the exclusion to one configured output module.
+### Default arguments
 
-```json
-{
-  "excludeDeclarations": [
-    {"name": "messageContract", "source": "messages.nim", "bindingModule": "plugin/bindings/app"}
-  ]
-}
-```
-
-Use `writeNativeBindings` to emit the generated module tree when the selected
-contracts have private prerequisites.
-
-### Carry over default arguments
-
-Generated procedures and iterators preserve portable defaults such as numbers,
-strings, `nil`, empty arrays, and enum members and sets. Defaults can call a
-selected non-raising native procedure. Binny binds that call to the exact
-producer overload, including across generated modules.
-
-Use `defaultImports` when a default refers to a public constant or function in
-a module your consumer can compile. `source` selects the original declaration
-using the same source paths as `includeProcs`. `module` is the import path
-available to the consumer. The binding imports only modules needed by its
-generated defaults.
+Generated procedures and iterators keep portable defaults such as numbers,
+strings, `nil`, empty arrays and sequences, empty object constructors, enum
+members, sets and conversions. A default can call a selected non-raising
+library procedure, and Binny binds the exact overload.
+When a default names a constant or function from a module consumers can
+compile, allow it with `defaultImports`:
 
 ```json
 {
@@ -272,115 +381,62 @@ generated defaults.
 }
 ```
 
-Consumers pass arguments explicitly when Binny cannot reconstruct the default.
+Consumers pass an argument explicitly when Binny cannot reconstruct its default.
 
-### Propagate exceptions
+### Exceptions
 
-When a selected procedure has inferred or explicit exception effects, Binny can
-bridge its `CatchableError` across separate producer and consumer runtimes. Build
-both sides with matching goto exceptions, ARC or atomic ARC, and the C allocator:
+Selected procedures that can raise bridge their `CatchableError` across the
+separate runtimes. Generated producer code catches the exception, and the
+binding re-raises it in the consumer with its type and message. Build both sides
+with goto exceptions, ARC and the C allocator:
 
 ```nim
 nativeBuild.nimArgs = @["--exceptions:goto", "--mm:arc", "-d:useMalloc"]
 ```
 
-Binny catches raising exports in generated producer code and stores the
-exception in thread-local storage. The generated binding retrieves it through
-a library-specific endpoint and re-raises it in the consumer runtime,
-preserving typed handlers and messages. The binding enforces the same compiler
-settings on the consumer. Non-raising procedures remain direct imports.
+Non-raising procedures stay direct imports. Raising iterators need the normal C
+backend. ORC, callback exceptions, `Defect` and panics are not bridged. Define
+`features.binny.forbidExceptions` to reject every selected procedure whose
+resolved exception effects are not empty, and state `{.raises: [].}` on
+procedures known not to raise.
 
-The bridge works with Binny's normal C and incremental C backends. Raising
-iterators are supported by the normal C backend; the incremental backend does
-not currently export iterators. ORC, callback exceptions, `Defect`, and panics
-are not supported. Producer and consumer must use the same Nim compiler and ABI
-configuration.
+## Compatibility
 
-Projects that prohibit exceptions in their dynamic-library API can enable:
+The generated bindings refuse to run against an incompatible library:
 
-```text
--d:features.binny.forbidExceptions
-```
+- Both sides must use the same Nim version, `-d:useMalloc`, and matching memory
+  manager, threads, ARC debugging and vtable settings. The bindings check this
+  at compile time and again when the library loads.
+- Type sizes and alignment, opaque and shared payload sizes, the runtime type
+  identity of subclassable types, and stand-in field layouts are compared with
+  the loaded library at startup.
+- Subclassable types reject `nim ic` and `nim cpp` consumers.
 
-Binny then rejects selected procedures with non-empty or unknown resolved
-exception effects and lists them in the build error. Procedures that are known
-not to raise can state the contract explicitly with `{.raises: [].}`.
-
-For consumer-defined subclasses of native reference objects, see the
-[shared native class hierarchies guide](docs/native-subclasses.md).
-
-### Hide implementation types
-
-An export configuration can keep graphics/backend records opaque without
-recompiling their implementation in the consumer:
-
-```json
-{
-  "opaqueTypes": [
-    {"name": "Renderer", "source": "renderer.nim"},
-    {"name": "PresentationTarget", "source": "backend.nim"}
-  ]
-}
-```
-
-Selected types keep their public names and hide their fields. For a producer
-hierarchy such as `Button = ref object of Widget`, list `Widget` under
-`opaqueTypes`. Binny also makes public, non-generic descendants opaque when
-producer code uses them. Consumers can then pass a button to an ordinary
-procedure taking a widget. Assigning the button to a widget variable keeps
-the same instance alive, including its derived fields. Its final release runs
-the producer's destructor. Intermediate classes can stay private. A descendant
-exposed in a public signature needs a public type name.
-
-A generic type cannot be selected itself. Declare a named specialization, such
-as `FloatAnimation* = ValueAnimation[float32]`, and select that name. Generic
-routines whose instances take a `typedesc` parameter are not exported, because
-that parameter exists only at compile time; export an ordinary routine that
-instantiates them instead.
-
-For opaque values, generated hooks delegate copies and destruction to the
-producer. Private storage preserves scalar and managed-field calling conventions,
-and producer size and alignment checks run when the consumer module initializes.
-
-Opaque exports currently require the normal C backend, matching ARC/atomicARC
-producer and consumer builds, and `-d:useMalloc`. Opaque values require plain
-objects with ordinary fields and compiler-generated ownership hooks. Opaque refs
-to final records are handles managed by the producer. The record can contain
-variant fields and custom ownership hooks, and the client can retain and release
-the handle without accessing the record. Inherited refs use producer runtime
-type information for destruction.
-Selectors must resolve to exactly one public type, cannot overlap `typeImports`,
-and may use source globs to disambiguate dependencies. Generate bindings for
-each producer platform/backend: private storage is not a cross-platform binary ABI.
-
-A generated `varargs[T]` parameter accepts individual values or an array. For
-a producer parameter with a custom converter, clients pass values of the
-resolved element type `T`.
+This is a Nim ABI between compatible builds, not a stable C ABI. Rebuild the
+library and regenerate its bindings together after changing the producer, the
+compiler or its dependencies, and generate bindings for each target platform.
 
 ## Other binary tooling
 
-Binny also contains lower-level binary inspection and stack-walking work:
+Binny also contains lower-level binary inspection and stack-walking modules:
 
-- ELF metadata and symbol parsing.
-- DWARF parsing, call-frame information, line tables, and symbolization. This
-  area is still a work in progress.
-- SFrame types, encoding, decoding, and stack walking, with AMD64 and AArch64
-  test coverage.
-- Nim symbol demangling and tools for converting DWARF unwind data to SFrame.
-
-These modules remain available under `binny/elfparser`, `binny/dwarf`,
-`binny/sframe`, and `binny/demangler`.
+- ELF metadata and symbol parsing (`binny/elfparser`).
+- DWARF parsing, call-frame information, line tables and symbolization
+  (`binny/dwarf`, a work in progress).
+- SFrame types, encoding, decoding and stack walking, with AMD64 and AArch64
+  coverage (`binny/sframe`), plus a DWARF-to-SFrame converter. Runnable
+  stack-walking demos live in `examples`.
+- Nim symbol demangling (`binny/demangler`).
 
 ## Build and test
-
-Build the aggregate module and run the general test task with:
 
 ```sh
 atlas install --feature:test
 nim c binny.nim
-nim test
+atlas-run tests                  # every tests/t*.nim, in parallel
+atlas-run tests native_dynlib    # only matching tests
 ```
 
-The CI uses Nim 2.4.2 to build the aggregate module, test native binding
-generation, and run the native dynamic-library end-to-end workflow on
-Linux, macOS, and Windows.
+`nim test` runs tests one at a time. CI uses Nim 2.4.2 to build the
+aggregate module, test binding generation and run the native dynamic-library
+example on Linux, macOS and Windows.

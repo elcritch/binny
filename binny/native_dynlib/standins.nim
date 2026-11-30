@@ -146,7 +146,7 @@ proc spellableDefault(api: NativeApi, expr: NativeDefault): bool =
   ## which imports the stand-in. Imported constants and calls are allowed.
   if expr.isNil: return false
   case expr.kind
-  of ndCast, ndEnum:
+  of ndCast, ndEnum, ndConstruct:
     var visiting: HashSet[string]
     if not api.expressible(expr.typeSymbol, visiting): return false
   of ndRoutine:

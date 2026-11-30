@@ -895,6 +895,10 @@ proc renderDefault*(
         else: name & "(" & children[0] & ")"
   of ndSet:
     result = "{" & children.join(", ") & "}"
+  of ndConstruct:
+    let name = knownTypeExpression(expr.typeSymbol, names)
+    if name.len > 0:
+      result = name & "()"
   of ndImport:
     result = context.imports.defaultAlias(expr.importModule, "binnyDefaultImport") &
       "." & nimIdentifier(expr.value)
@@ -923,7 +927,8 @@ proc generateBindingRuntime*(
     exportPrivateContractTypes = false,
 ): string =
   let
-    names = typeNames(api)
+    # A stand-in and another imported module can export the same type name.
+    names = typeNames(api, qualifyImports = api.types.anyIt(it.standIn))
     libraryName = if libraryOverride.len > 0: libraryOverride else: api.libraryName
   if libraryName.len == 0:
     raise newException(NativeArtifactError, "native library loader name is empty")
@@ -1198,4 +1203,5 @@ proc generateNativeModule*(
     api: NativeApi, libraryOverride = "", libraryNameStrdefine = false
 ): string =
   result = generateBindingRuntime(api, libraryOverride, libraryNameStrdefine)
-  result.add generateRoutineDeclarations(api, typeNames(api))
+  let names = typeNames(api, qualifyImports = api.types.anyIt(it.standIn))
+  result.add generateRoutineDeclarations(api, names)

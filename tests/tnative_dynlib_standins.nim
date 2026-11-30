@@ -54,6 +54,9 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
   patch(types, "type UnusedChoice* = enum\n  firstChoice, secondChoice\n", "")
   writeFile(temporary / "application/flags.nim",
     "type Flag* = enum\n  flagA, flagB, flagC = \"see\"\n")
+  let protocolModule = temporary / "protocol.nim"
+  writeFile(protocolModule, readFile(protocolModule) &
+    "\ntype Flag* = enum\n  externalFlag\n")
   writeFile(types, """import flags
 export flags
 
@@ -72,10 +75,23 @@ type
 """)
   writeFile(temporary / "application/producer.nim",
     readFile(temporary / "application/producer.nim") & """
+import flags
 proc choice*(): UnusedChoice = secondChoice
 proc makeAliasChild*(): AliasChild = AliasChild(name: "alias", note: "via alias")
+type
+  ChildAlias* = ProducerChild
+  MiddleAlias* = ChildAlias
+  FinalAlias* = MiddleAlias
+proc roundtripAlias*(child: ChildAlias): ChildAlias = child
+proc roundtripAliases*(children: seq[FinalAlias]): seq[FinalAlias] = children
 proc labelCount*(x: Base): int = x.labels.len
-proc hasFlag*(x: Base, flag: Flag): bool = flag in x.flags
+proc hasFlag*(x: Base, flag: flags.Flag): bool = flag in x.flags
+
+type DefaultOptions* = object
+  count*: int
+
+proc defaultInputCount*(options = DefaultOptions(), input: seq[string] = @[]): int =
+  options.count + input.len
 """)
 
   # `Base` becomes a stand-in. Its module is inferred, and its public
@@ -108,6 +124,23 @@ proc hasFlag*(x: Base, flag: Flag): bool = flag in x.flags
   doAssert "binny-stand-in" notin readFile(temporary / "subtypes_abi_parts/runtime.nim")
 
   # The producer's source directory is deliberately absent from the path.
+  let consumer = temporary / "standin_consumer.nim"
+  writeFile(consumer, readFile(consumer) & """
+
+block aliasOfInferredStandIn:
+  static:
+    doAssert ChildAlias is ProducerChild
+    doAssert FinalAlias is ProducerChild
+  let child = ChildAlias(data: "alias")
+  doAssert roundtripAlias(child).data == "alias"
+  doAssert roundtripAliases(@[child])[0].data == "alias"
+  doAssert hasFlag(child, flagA)
+
+block emptyDefaults:
+  doAssert defaultInputCount() == 0
+  doAssert defaultInputCount(input = @["one"]) == 1
+  doAssert defaultInputCount(DefaultOptions(count: 2)) == 2
+""")
   discard run(@[
     compiler, "c", "-r", "--mm:arc", "-d:useMalloc", "--noNimblePath",
     "--path:" & repo, "--path:" & temporary,
