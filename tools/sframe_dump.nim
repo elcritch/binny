@@ -1,5 +1,5 @@
 import std/[os, strutils, strformat, sequtils, cmdline]
-import sframe
+import binny/sframe
 
 proc parseUint64(s: string): uint64 =
   let v = s.strip()
