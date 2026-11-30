@@ -93,6 +93,12 @@ block animations:
   doAssert not toOpaque(animation, PauseAnimation).isNil
   start(animation)
   doAssert isRunning(animation)
+  let delayed = newDelayedAnimation()
+  doAssert delayed of DelayedAnimation
+  doAssert not toOpaque(delayed, DelayedAnimation).isNil
+  static:
+    doAssert not declared(TimedAnimation)
+    doAssert not declared(UnusedAnimation)
   # A generic type is exported through its named specialization.
   let faded: Animation = fadeTo(0.5)
   doAssert faded of FloatAnimation and not isPause(faded)

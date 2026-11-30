@@ -120,11 +120,8 @@ doAssert ordinaryNilChoice(nil) == 2
   block:
     var mixed = config
     mixed.opaqueTypes = mixed.opaqueTypes.filterIt(it.name != "Button")
-    try:
-      discard readBifNativeApi(cache, source.parentDir, source, "libopaque", mixed)
-      doAssert false, "a concrete child would expose its opaque ancestor's payload"
-    except NativeBifError as error:
-      doAssert "concrete type Button inherits from opaque Widget" in error.msg
+    let api = readBifNativeApi(cache, source.parentDir, source, "libopaque", mixed)
+    doAssert api.types.anyIt(it.name == "Button" and it.opaqueRootRef)
   config.opaqueTypes.add opaqueType("Missing", "producer.nim")
   doAssertRaises NativeStaticLibError:
     discard initBifNativeBindingsConfig(

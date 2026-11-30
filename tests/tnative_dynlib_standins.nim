@@ -67,6 +67,8 @@ type
   BaseAlias* = Base
   AliasChild* = ref object of BaseAlias
     note*: string
+  UnusedChild* = ref object of Base
+    unusedDefault: string = "producer only"
 """)
   writeFile(temporary / "application/producer.nim",
     readFile(temporary / "application/producer.nim") & """
@@ -102,6 +104,7 @@ proc hasFlag*(x: Base, flag: Flag): bool = flag in x.flags
   doAssert "secret" notin standIn, "private fields stay opaque"
   doAssert "UnusedChoice* {.size: 8.} = enum" in standIn, "enums keep their size"
   doAssert "AliasChild* = ref object of Base" in standIn, standIn
+  doAssert "UnusedChild" notin standIn
   doAssert "binny-stand-in" notin readFile(temporary / "subtypes_abi_parts/runtime.nim")
 
   # The producer's source directory is deliberately absent from the path.

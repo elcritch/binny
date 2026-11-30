@@ -260,12 +260,35 @@ proc signatureTypes(evidence: GenericEvidence, declaration: Cursor): seq[string]
   params.sort(proc(a, b: tuple[position: int, symbol: string]): int = cmp(a.position, b.position))
   for param in params: result.add param.symbol
 
+proc isTypeDesc(evidence: GenericEvidence, symbol: string,
+    visited: var HashSet[string]): bool =
+  if symbol in visited or symbol notin evidence.types:
+    return false
+  visited.incl symbol
+  let typ = evidence.types[symbol]
+  if typ.kind == tyTypeDesc:
+    return true
+  if typ.sons.len == 0:
+    return false
+  case typ.kind
+  of tyAlias, tyGenericBody:
+    evidence.isTypeDesc(typ.sons[^1], visited)
+  of tyGenericInst:
+    # The realized body can be the operand of typedesc, so check the head too.
+    evidence.isTypeDesc(typ.sons[^1], visited) or
+      evidence.isTypeDesc(typ.sons[0], visited)
+  of tyGenericInvocation:
+    evidence.isTypeDesc(typ.sons[0], visited)
+  else:
+    false
+
 proc hasTypeDescParameter*(evidence: GenericEvidence, declaration: Cursor): bool =
   ## A `typedesc` parameter exists only at compile time, so a routine with one
   ## has no C entry point that takes it.
   let types = evidence.signatureTypes(declaration)
+  var visited: HashSet[string]
   for index in 1..<types.len:
-    if types[index] in evidence.types and evidence.types[types[index]].kind == tyTypeDesc:
+    if evidence.isTypeDesc(types[index], visited):
       return true
 
 proc overloadParameterTypesImpl(evidence: GenericEvidence, declaration: Cursor,

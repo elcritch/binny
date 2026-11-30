@@ -639,22 +639,69 @@ proc aliasTarget(declaration: Cursor): string =
   let target = body.findLastChildKind(Symbol)
   if not target.cursorIsNil: result = target.symName
 
-proc withInferredStandIns*(
+proc resolveAlias(symbol: string, aliases: Table[string, string]): string =
+  var seen: HashSet[string]
+  result = symbol
+  while result in aliases and result notin seen:
+    seen.incl result
+    result = aliases[result]
+
+proc collectTypeUses(node: Cursor, typeOwners: Table[string, string],
+    used: var HashSet[string], pending: var seq[string]) =
+  case node.kind
+  of Symbol, SymbolDef:
+    let owner = typeOwners.getOrDefault(node.symName)
+    if owner.len > 0 and owner notin used:
+      used.incl owner
+      pending.add owner
+  of TagLit:
+    var child = node.childCursor()
+    while child.hasMore:
+      collectTypeUses(child, typeOwners, used, pending)
+      child.skip
+  else:
+    discard
+
+proc usedSourceTypes(modules: var seq[BifModule], declarations: Table[string, Cursor],
+    typeOwners: Table[string, string], configured: HashSet[string]): HashSet[string] =
+  ## Follow references from producer code and explicitly selected types. The
+  ## interface lists and standalone type declarations include unused classes.
+  result = configured
+  var pending = toSeq(configured.items)
+  for module in modules.mitems:
+    var root = module.buf.beginRead()
+    var node = root.childCursor()
+    var inImplementation = false
+    while node.hasMore:
+      if node.tagIs("implementation"):
+        inImplementation = true
+      elif inImplementation and not node.tagIs("type"):
+        collectTypeUses(node, typeOwners, result, pending)
+      node.skip
+    root.endRead()
+  while pending.len > 0:
+    let symbol = pending.pop()
+    if symbol in declarations:
+      collectTypeUses(declarations[symbol], typeOwners, result, pending)
+
+proc inferNativeTypes*(
     config: NativeExportConfig, nimcacheDir, sourceRoot, mainSource: string
-): NativeExportConfig =
+): tuple[config: NativeExportConfig, unused: HashSet[string]] =
   ## Adds public producer descendants of stand-in and opaque bases. A
   ## descendant of a stand-in becomes a stand-in unless its module also
   ## supplies other imported records, which a replacement module would hide;
   ## it is then an opaque reference, like a descendant of an opaque type.
   ## Explicit type imports and opaque types keep their configured treatment.
-  result = config
+  result.config = config
   if not config.typeImports.anyIt(it.standIn) and config.opaqueTypes.len == 0: return
   let active = activeSemanticModules(nimcacheDir, mainSource)
   let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
-  type Candidate = tuple[symbol, name, base, source, module: string]
+  type Candidate = tuple[symbol, name, base, source, module: string, privateBase: bool]
   var candidates: seq[Candidate]
   var standIns, opaques, configured, retainedModules: HashSet[string]
-  var aliases: Table[string, string]
+  var aliases, privateBases, typeOwners: Table[string, string]
+  var declarations: Table[string, Cursor]
+  var modules: seq[BifModule]
   for path in semanticBifPaths(nimcacheDir):
     let identity = bifModuleSuffix(path)
     if active.len > 0 and identity notin active:
@@ -669,7 +716,15 @@ proc withInferredStandIns*(
       let target = declaration.aliasTarget
       if target.len > 0:
         aliases[symbol] = target
+      declarations[symbol] = declaration
+      typeOwners[symbol] = symbol
+      let typeId = declaration.declarationTypeSymbol
+      if typeId.len > 0:
+        discard typeOwners.mgetOrPut(typeId, symbol)
+      let base = declaration.refObjectBase
       if visibility != ivExported:
+        if base.len > 0:
+          privateBases[symbol] = base
         continue
       let name = symbol.semanticName
       let sourceType = declaration.findChildTag("type0")
@@ -687,15 +742,21 @@ proc withInferredStandIns*(
       if not sourceType.cursorIsNil and
           not sourceType.findChildTag("genericparams").cursorIsNil:
         continue
-      let base = declaration.refObjectBase
       if base.len > 0:
-        candidates.add (symbol, name, base, sourcePaths[0], identity)
-  # `ref object of Alias` names the alias; follow it to the declared base.
+        candidates.add (symbol, name, base, sourcePaths[0], identity, false)
+    modules.add move module
+  if candidates.len == 0: return
+  # Canonicalize both configured roots and the names used in inheritance.
+  for symbol in toSeq(opaques.items):
+    opaques.incl resolveAlias(symbol, aliases)
+  for symbol in toSeq(configured.items):
+    configured.incl resolveAlias(symbol, aliases)
+  let used = usedSourceTypes(modules, declarations, typeOwners, configured)
   for candidate in candidates.mitems:
-    var seen: HashSet[string]
-    while candidate.base in aliases and candidate.base notin seen:
-      seen.incl candidate.base
-      candidate.base = aliases[candidate.base]
+    candidate.base = resolveAlias(candidate.base, aliases)
+    while candidate.base in privateBases and candidate.base notin opaques:
+      candidate.privateBase = true
+      candidate.base = resolveAlias(privateBases[candidate.base], aliases)
   var changed = true
   while changed:
     changed = false
@@ -704,17 +765,26 @@ proc withInferredStandIns*(
           (candidate.base notin standIns and candidate.base notin opaques):
         continue
       configured.incl candidate.symbol
-      if candidate.base in opaques or candidate.module in retainedModules:
+      if candidate.base in opaques or candidate.privateBase or candidate.module in retainedModules:
         opaques.incl candidate.symbol
-        var opaque = opaqueType(candidate.name, candidate.source)
-        opaque.inferred = true
-        result.opaqueTypes.add opaque
+        if candidate.symbol in used:
+          var opaque = opaqueType(candidate.name, candidate.source)
+          opaque.inferred = true
+          result.config.opaqueTypes.add opaque
       else:
         standIns.incl candidate.symbol
-        var standIn = importType(candidate.name, "", source = candidate.source, standIn = true)
-        standIn.inferred = true
-        result.typeImports.add standIn
+        if candidate.symbol in used:
+          var standIn = importType(candidate.name, "", source = candidate.source, standIn = true)
+          standIn.inferred = true
+          result.config.typeImports.add standIn
+      if candidate.symbol notin used:
+        result.unused.incl candidate.symbol
       changed = true
+
+proc withInferredStandIns*(
+    config: NativeExportConfig, nimcacheDir, sourceRoot, mainSource: string
+): NativeExportConfig =
+  config.inferNativeTypes(nimcacheDir, sourceRoot, mainSource).config
 
 proc nativeOpaqueExports*(
     nimcacheDir, sourceRoot, mainSource: string, config: NativeExportConfig,

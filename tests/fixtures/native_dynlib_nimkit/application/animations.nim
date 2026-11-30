@@ -3,9 +3,11 @@
 import agents
 
 type
-  Animation* = ref object of DynamicAgent
+  AnimationBase* = ref object of DynamicAgent
     xDuration*: float
     running: bool
+
+  Animation* = AnimationBase
 
   ValueAnimation*[T] = ref object of Animation
     startValue*, endValue*: T
@@ -16,8 +18,15 @@ type
   PauseAnimation* = ref object of Animation
     ## Public, not configured: inferred from its opaque base.
 
+  TimedAnimation = ref object of Animation
+  DelayedAnimation* = ref object of TimedAnimation
+  UnusedAnimation* = ref object of Animation
+
 proc newPauseAnimation*(duration: float): PauseAnimation =
   PauseAnimation(xDuration: duration)
+
+proc newDelayedAnimation*(): Animation =
+  DelayedAnimation(xDuration: 1.0)
 
 proc newValueAnimation*[T](startValue, endValue: T): ValueAnimation[T] =
   ValueAnimation[T](startValue: startValue, endValue: endValue, xDuration: 0.25)

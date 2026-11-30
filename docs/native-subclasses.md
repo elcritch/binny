@@ -52,12 +52,14 @@ alignment and mirrored field offsets and sizes with its own declarations. A
 library rebuilt with a different layout stops the consumer with a message to
 regenerate the bindings, before any object crosses the boundary.
 
-Public `ref object` descendants of a stand-in, including those that inherit
-through a type alias, become stand-ins themselves,
-so `Button(view)` and `ref object of Button` work without an entry. A
-descendant whose module also supplies other imported records becomes an
-opaque reference instead, because a replacement would hide those records.
-Public descendants of an opaque type are inferred as opaque too. An explicit `opaqueTypes` or `typeImports` entry keeps its own treatment.
+Public `ref object` descendants used by the producer become stand-ins too,
+including those that inherit through a type alias. This lets consumers use
+`Button(view)` and `ref object of Button` without a configuration entry.
+A descendant with a private intermediate base becomes an opaque reference.
+The same applies when its module supplies other imported records that a
+replacement would hide. Public descendants of an opaque type used by the
+producer are inferred as opaque. Explicit `opaqueTypes` and `typeImports`
+entries keep their configured treatment.
 Enums selected from the same module move into the replacement with their
 size and custom `$` strings. Other
 imports from that module would compile the producer source again, so Binny

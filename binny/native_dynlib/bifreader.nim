@@ -1,4 +1,4 @@
-import std/[algorithm, math, os, sequtils, strutils, tables]
+import std/[algorithm, math, os, sequtils, sets, strutils, tables]
 import ./nif/[bif, nifcoreparse, nifqueries]
 import exportconfig
 import genericexports
@@ -2260,6 +2260,7 @@ proc buildNativeApi(
     sourceDescription: BifNativeDescription,
     typeImports: openArray[NativeTypeImport],
     opaqueExports: openArray[NativeOpaqueExport],
+    unusedInferredTypes: HashSet[string],
     sourceRoot: string,
     defaultImports: openArray[NativeDefaultImport],
     projections: openArray[PublicNativeProjection],
@@ -2890,6 +2891,7 @@ proc buildNativeApi(
     let isMaterializedSemanticType =
       typ.kind notin {ntAlias, ntImportedGeneric} and
       moduleIdentity in applicationModules and
+      typ.nifSymbol notin unusedInferredTypes and
       (typ.opaque or typ.typeId notin hiddenOpaqueDependencies)
     if typ.opaqueRef or typ.sharedRootRef or isSignatureType or isMaterializedSemanticType:
       if moduleIdentity.len > 0 and moduleIdentity in skipSystemModuleTypeSymbols:
@@ -3099,15 +3101,15 @@ proc readBifNativeBindings*(
   let selectedTypes = compiledOpaqueExports(
     nimcacheDir, sourceRoot, sourcePath, exportConfig, includeShared = true
   )
-  let typeImports =
-    exportConfig.withInferredStandIns(nimcacheDir, sourceRoot, sourcePath).typeImports
+  let inferred = exportConfig.inferNativeTypes(nimcacheDir, sourceRoot, sourcePath)
   result.projections = selectedPublicNativeDeclarations(nimcacheDir, sourceRoot, sourcePath, exportConfig)
   result.api = buildNativeApi(
     nimcacheDir,
     bifPath,
     description,
-    typeImports,
+    inferred.config.typeImports,
     selectedTypes.filterIt(not it.subclassable),
+    inferred.unused,
     sourceRoot,
     exportConfig.defaultImports,
     result.projections,
