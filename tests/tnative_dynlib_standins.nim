@@ -169,7 +169,7 @@ block emptyDefaults:
   doAssert defaultLevels() == 13
   doAssert defaultUpperBound() == float32.high
   doAssert defaultLowerBound() == int16.low
-  doAssert checkedName(Base(child)) == "alias"
+  doAssert checkedName(Base(ChildAlias(data: "alias"))) == "alias"
   doAssertRaises(ValueError):
     discard checkedName(Base(ChildAlias()))
 """)
