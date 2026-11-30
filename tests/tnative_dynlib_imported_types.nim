@@ -63,7 +63,8 @@ when defined(macosx) or defined(linux) or defined(freebsd) or defined(windows):
         """
 {
   "typeImports": [
-    {"name": "Rect", "module": "bumpy"}
+    {"name": "Rect", "module": "bumpy"},
+    {"name": "SharedConfig", "module": "native_dynlib_imported_reference"}
   ]
 }
 """,
@@ -80,11 +81,11 @@ when defined(macosx) or defined(linux) or defined(freebsd) or defined(windows):
       doAssert "import bumpy" in generated
       doAssert "export bumpy.Rect" in generated
       doAssert "  Rect* = object" notin generated
-      doAssert "proc identityRect*(value: Rect): Rect" in generated
-      doAssert "doAssert sizeof(Rect) == 16" in generated
-      doAssert "doAssert alignof(Rect) == 4" in generated
-      doAssert "doAssert offsetOf(Rect, x) == 0" in generated
-      doAssert "doAssert offsetOf(Rect, h) == 12" in generated
+      doAssert "proc identityRect*(value: Rect): Rect" in generated, generated
+      doAssert "doAssert sizeof(Rect) == 16" in generated, generated
+      doAssert "doAssert alignof(Rect) == 4" in generated, generated
+      doAssert "doAssert offsetOf(Rect, x) == 0" in generated, generated
+      doAssert "doAssert offsetOf(Rect, h) == 12" in generated, generated
 
       writeFile(
         consumer,
@@ -96,6 +97,9 @@ doAssert result.x == 1
 doAssert result.y == 2
 doAssert result.w == 3
 doAssert result.h == 4
+
+let config: SharedConfig = identityConfig(SharedConfig(value: "shared"))
+doAssert config.value == "shared"
 """,
       )
       discard run(
@@ -106,6 +110,7 @@ doAssert result.h == 4
           "-d:useMalloc",
           "--path:" & bumpySource,
           "--path:" & vmathSource,
+          "--path:" & producerSource.parentDir,
           "--path:" & temporary,
           "--nimcache:" & consumerCache,
           "--out:" & consumerBinary,
