@@ -2944,10 +2944,10 @@ proc readModuleSource*(path: string): string =
 proc findSemanticBif*(nimcacheDir, sourcePath: string): string =
   result = findSemanticBifPath(nimcacheDir, sourcePath)
 
-proc readBifNativeApi*(
+proc readBifNativeBindings*(
     nimcacheDir, sourceRoot, sourcePath, libraryName: string,
     exportConfig = NativeExportConfig(),
-): NativeApi =
+): tuple[api: NativeApi, projections: seq[PublicNativeProjection]] =
   ## Reconstructs a native API from semantic BIF and compiler C artifacts.
   let
     bifPath = findSemanticBif(nimcacheDir, sourcePath)
@@ -2973,7 +2973,8 @@ proc readBifNativeApi*(
   let selectedTypes = compiledOpaqueExports(
     nimcacheDir, sourceRoot, sourcePath, exportConfig, includeShared = true
   )
-  result = buildNativeApi(
+  result.projections = selectedPublicNativeDeclarations(nimcacheDir, sourceRoot, sourcePath, exportConfig)
+  result.api = buildNativeApi(
     nimcacheDir,
     bifPath,
     description,
@@ -2981,23 +2982,30 @@ proc readBifNativeApi*(
     selectedTypes.filterIt(not it.subclassable),
     sourceRoot,
     exportConfig.defaultImports,
-    selectedPublicNativeDeclarations(nimcacheDir, sourceRoot, sourcePath, exportConfig),
+    result.projections,
   )
   for shared in selectedTypes:
     if not shared.subclassable: continue
     if not shared.rootRef:
       fail("subclassable native type must be a RootRef: " & shared.typeName)
     var matched = false
-    for typ in result.types.mitems:
+    for typ in result.api.types.mitems:
       if typ.nifSymbol == shared.nifSymbol and typ.imported:
         typ.sharedRootRef = true
         typ.sharedHookPrefix = shared.hookPrefix
         matched = true
     if not matched:
       fail("subclassable native type was not imported: " & shared.typeName)
-  if result.procs.anyIt(it.mayRaise):
-    result.exceptionBridgeSymbol = nativeExceptionBridgeSymbol(nimcacheDir)
-    if result.exceptionBridgeSymbol.len == 0:
+  if result.api.procs.anyIt(it.mayRaise):
+    result.api.exceptionBridgeSymbol = nativeExceptionBridgeSymbol(nimcacheDir)
+    if result.api.exceptionBridgeSymbol.len == 0:
       fail(
         "raising native exports require a prepared goto exception bridge"
       )
+
+proc readBifNativeApi*(
+    nimcacheDir, sourceRoot, sourcePath, libraryName: string,
+    exportConfig = NativeExportConfig(),
+): NativeApi =
+  ## Reads the ABI alone when generated Nim declarations are not needed by the caller.
+  readBifNativeBindings(nimcacheDir, sourceRoot, sourcePath, libraryName, exportConfig).api

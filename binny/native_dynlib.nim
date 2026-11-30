@@ -3,7 +3,7 @@
 ## The required NIF/BIF reader support is vendored in ``native_dynlib/nif``.
 
 import std/[os, syncio]
-import native_dynlib/[artifacts, bifreader, exportconfig, moduleheaders, publicdeclarations]
+import native_dynlib/[artifacts, bifreader, exportconfig, moduleheaders]
 
 export exportconfig
 
@@ -56,27 +56,39 @@ proc generateNativeBindings*(config: NativeBindingsConfig): string =
   ##
   ## ``nimcacheDir`` must contain matching semantic BIF and C backend artifacts.
   ## ``sourcePath`` identifies the root Nim module.
-  let api = readBifNativeApi(
+  let (api, projections) = readBifNativeBindings(
     config.nimcacheDir, config.sourceRoot, config.sourcePath, config.libraryName,
     config.exportConfig,
   )
   result = generateNativeModule(api, libraryNameStrdefine = config.libraryNameStrdefine)
   if config.exportConfig.bindingModules.len == 0:
-    let projections = selectedPublicNativeDeclarations(config.nimcacheDir, config.sourceRoot,
-      config.sourcePath, config.exportConfig)
     for projection in projections:
       if projection.owners.len == 0:
         raise newException(NativeArtifactError,
           "writeNativeBindings is required for private declaration prerequisites")
+      for (symbol, qualifier, fallbackImport) in projection.declaration.routines:
+        var available = false
+        for routine in api.procs:
+          if symbol == routine.nifSymbol or symbol == routine.genericOrigin:
+            available = true
+            break
+        if not available:
+          if fallbackImport.len == 0:
+            raise newException(NativeArtifactError, "cannot project native template " &
+              projection.declaration.symbol & ": unavailable native routine " & symbol)
+          result.add fallbackImport
+        elif qualifier.len > 0:
+          raise newException(NativeArtifactError,
+            "writeNativeBindings is required for qualified native template helpers")
+      for line in projection.declaration.imports:
+        result.add line
       result.add projection.declaration.body
 
 proc writeNativeBindings*(config: NativeBindingsConfig, outputPath: string): bool =
   ## Writes a generated binding module and returns ``true`` when it changed.
   var files: seq[BindingFile]
-  let api = readBifNativeApi(config.nimcacheDir, config.sourceRoot, config.sourcePath,
+  let (api, projections) = readBifNativeBindings(config.nimcacheDir, config.sourceRoot, config.sourcePath,
     config.libraryName, config.exportConfig)
-  let projections = selectedPublicNativeDeclarations(config.nimcacheDir, config.sourceRoot,
-    config.sourcePath, config.exportConfig)
   if config.exportConfig.bindingModules.len == 0 and projections.len == 0:
     files.add (outputPath, generateNativeModule(api,
       libraryNameStrdefine = config.libraryNameStrdefine))

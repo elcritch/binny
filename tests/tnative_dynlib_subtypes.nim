@@ -108,7 +108,10 @@ doAssert useLabelStyle(LabelStyle.annotated) == LabelStyle.annotated
   discard run(base & @["-r", declarationConsumer])
   let contractConsumer = temporary / "contract_consumer.nim"
   writeFile(contractConsumer, """
+import std/assertions
+from std/times import initDuration
 import headers/[contracts_a, repeated]
+from headers/base import nil
 from headers/contracts_b import nil
 from split_abi import nil
 from subtypes_abi import nil
@@ -136,12 +139,55 @@ static:
   doAssert not declared(subtypes_abi.PrivateKind)
   doAssert not declared(split_abi.pkSecond)
   doAssert not declared(repeated.projectedScoped)
+  doAssert not declared(base.withTiming)
+  doAssert not declared(contracts_b.withTiming)
+  doAssert not declared(contracts_a.unselectedTiming)
+  doAssert not declared(split_abi.unselectedTiming)
+  doAssert not declared(contracts_a.initDuration)
+
+var calls = 0
+withTiming():
+  doAssert lastTiming() == 5
+  inc calls
+doAssert calls == 1
+doAssert lastTiming() == -1
+
+doAssertRaises ValueError:
+  repeated.withTiming((block:
+    doAssert lastTiming() == 11
+    raise newException(ValueError, "timed body failed")),
+    delay = initDuration(milliseconds = 11))
+doAssert lastTiming() == -1
+
+subtypes_abi.withTiming():
+  doAssert subtypes_abi.lastTiming() == 5
+doAssert subtypes_abi.lastTiming() == -1
 """)
   discard run(base & @["-r", contractConsumer])
+  let manifest = readFile(temporary / "consumer-cache/consumer.json")
+  let producer_modules = ["producer.nim", "timing.nim", "facade_a.nim",
+      "facade_repeat.nim"]
+  for module in producer_modules:
+    doAssert module notin manifest, "native client compiled " & module
+  block private_template_dependency:
+    projectionConfig["includeTemplates"] = %*[
+      {"name": "usesPrivateTiming", "source": "timing.nim"},
+    ]
+    writeFile(projectionConfigPath, $projectionConfig)
+    var unsupported = headers
+    unsupported.exportConfig = loadNativeExportConfig(projectionConfigPath)
+    let output = temporary / "unsupported_abi.nim"
+    try:
+      discard unsupported.writeNativeBindings(output)
+      doAssert false, "a projected template cannot call a private producer routine"
+    except ValueError as error:
+      doAssert "privateTiming" in error.msg, error.msg
+    doAssert not fileExists(output)
   # The shared base must remain available for conversions even when only its
   # opaque descendant appears in the exported routine signatures.
   var descendantOnly = loadNativeExportConfig(temporary / "exports.json")
   descendantOnly.includeProcs = @[includeProc("makeHidden", "producer.nim")]
+  descendantOnly.includeTemplates = @[]
   descendantOnly.typeImports = descendantOnly.typeImports.filterIt(it.name == "Base")
   let minimal = initBifNativeBindingsConfig(
     source,

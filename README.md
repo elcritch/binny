@@ -146,6 +146,24 @@ module re-exports the shared `nativeLibrary` loader setting.
 Staging the library also generates these modules. Distribute the generated
 directory tree alongside the library.
 
+### Select exported templates
+
+Use `includeTemplates` to make an ordinary exported Nim template available in
+the generated binding. Select it by its declaring source and name. Each facade
+that publicly exports the template re-exports the same generated declaration.
+
+```json
+{
+  "includeTemplates": [
+    {"source": "timing.nim", "name": "withTiming"}
+  ]
+}
+```
+
+The body expands in the consumer. Select any producer procedures it calls through
+the usual native export configuration. This lets the template handle a caller's
+code block while the work inside a selected procedure runs in the library.
+
 ### Include Nim declarations in generated bindings
 
 Use `nativeNim` for templates or macro invocations that consumers must compile

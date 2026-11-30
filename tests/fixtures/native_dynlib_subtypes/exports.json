@@ -3,6 +3,20 @@
     {
       "source": "producer.nim",
       "name": "*"
+    },
+    {
+      "source": "timing.nim",
+      "name": "recordTiming"
+    },
+    {
+      "source": "timing.nim",
+      "name": "lastTiming"
+    }
+  ],
+  "includeTemplates": [
+    {
+      "source": "timing.nim",
+      "name": "withTiming"
     }
   ],
   "typeImports": [

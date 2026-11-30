@@ -1,12 +1,15 @@
 ## Reads and selects source registrations using the compiler's public interfaces.
 import std/[algorithm, os, sequtils, sets, strutils, tables]
-import ./[artifacts, declarations, exportconfig, staticlib]
+import ./[artifacts, declarations, exportconfig, publictemplates, staticlib]
 import ./nif/[bif, nifcore, nifqueries]
 
 type
   PublicNativeDeclaration* = object
     symbol*, source*, body*: string
     dependencies*, typeSymbols*: seq[string]
+    imports*: seq[string]
+    routines*: seq[TemplateRoutine]
+    ordinaryTemplate*: bool
 
   PublicNativeProjection* = object
     declaration*: PublicNativeDeclaration
@@ -94,13 +97,16 @@ proc selectedPublicNativeDeclarations*(nimcacheDir, sourceRoot, sourcePath: stri
         let path = expandFilename(sourceRoot / source)
         wanted.mgetOrPut(path, @[]).add owner
 
+  let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
   var registrations: OrderedTable[string, PublicNativeDeclaration]
-  var sources: Table[string, string]
+  var sources: Table[string, SourceModule]
+  var templates: OrderedTable[string, TemplateEvidence]
+  var matched = newSeq[bool](config.includeTemplates.len)
   for path in sorted(toSeq(activeSemanticBifPaths(nimcacheDir, sourcePath))):
     var module = bif.load(path)
     let source = module.readModuleSource()
     let moduleName = path.splitFile.name.splitFile.name
-    sources[moduleName] = source
+    sources[moduleName] = (source, path)
     if source in wanted:
       var root = module.buf.beginRead()
       let interfaceNode = root.findChildTag("interface")
@@ -114,20 +120,35 @@ proc selectedPublicNativeDeclarations*(nimcacheDir, sourceRoot, sourcePath: stri
         member.skip
       root.endRead()
       wanted.del(source)
-    for name, _, declaration in module.declarations:
+    for name, visibility, declaration in module.declarations:
       if name.startsWith(publicNativeNimPrefix & "."):
         let registration = readRegistration(declaration, name)
         if registration.symbol in registrations and registrations[registration.symbol] != registration:
           fail("multiple client bodies registered for public native symbol " & registration.symbol)
         registrations[registration.symbol] = registration
+      elif config.includeTemplates.len > 0 and visibility == ivExported and
+          name.semanticModule == moduleName and declaration.tagIs("sd") and
+          declaration.templateKind:
+        var selected = false
+        for index, selector in config.includeTemplates:
+          if selector.matchesNativeSource(source, sourceRoot, compilerPaths, name.semanticName) or
+              selector.matchesNativeSource(declaration.lineInfoFile, sourceRoot, compilerPaths,
+                name.semanticName):
+            matched[index] = true
+            selected = true
+        if selected:
+          templates[name] = readTemplateEvidence(declaration, name, source)
   for source in wanted.keys:
     fail("binding module was not imported by the producer: " & source)
 
-  let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
+  if config.requireMatches:
+    for index, selector in config.includeTemplates:
+      if not matched[index]:
+        fail("native template inclusion matched no public template: " & selector.source &
+          " " & selector.name)
   var owners: Table[string, seq[int]]
-  for symbol, registration in registrations.mpairs:
-    let parts = symbol.split('.')
-    registration.source = sources.getOrDefault(parts[^1])
+  proc collectOwners(symbol: string) =
+    let source = sources.getOrDefault(symbol.semanticModule).source
     for owner, iface in interfaces:
       if symbol notin iface:
         continue
@@ -135,12 +156,17 @@ proc selectedPublicNativeDeclarations*(nimcacheDir, sourceRoot, sourcePath: stri
       let excluded = config.excludeDeclarations.anyIt(
         (it.bindingModule.len == 0 or it.bindingModule.normalize == facade.normalize) and
         includeProc(it.name, it.source).matchesNativeSource(
-          registration.source, sourceRoot, compilerPaths, parts[0]
+          source, sourceRoot, compilerPaths, symbol.semanticName
         )
       )
       if not excluded:
         owners.mgetOrPut(symbol, @[]).add owner
+  for symbol in registrations.keys:
+    collectOwners(symbol)
+  for symbol in templates.keys:
+    collectOwners(symbol)
 
+  let selectedTemplates = toSeq(templates.keys).toHashSet
   var projected: seq[PublicNativeProjection]
   var inProgress, visited: HashSet[string]
   proc visit(symbol: string) =
@@ -148,10 +174,21 @@ proc selectedPublicNativeDeclarations*(nimcacheDir, sourceRoot, sourcePath: stri
       return
     if symbol in inProgress:
       fail("cyclic public native declaration prerequisite: " & symbol)
-    if symbol notin registrations:
-      fail("unregistered public native declaration prerequisite: " & symbol)
     inProgress.incl symbol
-    let declaration = registrations[symbol]
+    var declaration: PublicNativeDeclaration
+    if symbol in templates:
+      if symbol in registrations:
+        fail("native template is also registered as a public declaration: " & symbol)
+      let projection = renderProjectedTemplate(templates[symbol], sourceRoot,
+        compilerPaths, config, sources, selectedTemplates)
+      declaration = PublicNativeDeclaration(symbol: symbol, body: projection.body,
+        dependencies: projection.dependencies, typeSymbols: projection.typeSymbols,
+        imports: projection.imports, routines: projection.routines, ordinaryTemplate: true)
+    elif symbol in registrations:
+      declaration = registrations[symbol]
+    else:
+      fail("unregistered public native declaration prerequisite: " & symbol)
+    declaration.source = sources.getOrDefault(symbol.semanticModule).source
     for dependency in declaration.dependencies:
       visit(dependency)
     inProgress.excl symbol
@@ -159,6 +196,9 @@ proc selectedPublicNativeDeclarations*(nimcacheDir, sourceRoot, sourcePath: stri
     projected.add PublicNativeProjection(declaration: declaration,
       owners: owners.getOrDefault(symbol))
   for symbol in registrations.keys:
+    if symbol in owners:
+      visit(symbol)
+  for symbol in templates.keys:
     if symbol in owners:
       visit(symbol)
   result = projected
