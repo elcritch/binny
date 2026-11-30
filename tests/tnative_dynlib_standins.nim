@@ -73,9 +73,12 @@ type
   UnusedChild* = ref object of Base
     unusedDefault: string = "producer only"
 """)
+  writeFile(temporary / "application/limits.nim", """
+proc upperBound*(): float32 = float32.high
+""")
   writeFile(temporary / "application/producer.nim",
     readFile(temporary / "application/producer.nim") & """
-import flags
+import flags, limits
 proc choice*(): UnusedChoice = secondChoice
 proc makeAliasChild*(): AliasChild = AliasChild(name: "alias", note: "via alias")
 type
@@ -84,6 +87,12 @@ type
   FinalAlias* = MiddleAlias
 proc roundtripAlias*(child: ChildAlias): ChildAlias = child
 proc roundtripAliases*(children: seq[FinalAlias]): seq[FinalAlias] = children
+proc visitLabel(value: Base, visit: proc(label: string) {.closure.}) =
+  visit(value.name)
+proc combineLabels*(prefix, value: Base): string =
+  var combined: string
+  visitLabel(value, proc(label: string) = combined = prefix.name & label)
+  combined
 proc labelCount*(x: Base): int = x.labels.len
 proc hasFlag*(x: Base, flag: flags.Flag): bool = flag in x.flags
 
@@ -92,6 +101,21 @@ type DefaultOptions* = object
 
 proc defaultInputCount*(options = DefaultOptions(), input: seq[string] = @[]): int =
   options.count + input.len
+proc defaultLabels*(labels: openArray[string] = ["OK", "Cancel"]): string =
+  labels[0] & " / " & labels[1]
+proc defaultLevels*(levels: seq[int] = @[4, 9]): int =
+  levels[0] + levels[1]
+proc defaultUpperBound*(value = float32.high): float32 = value
+proc defaultLowerBound*(value = int16.low): int16 = value
+doAssert upperBound() == defaultUpperBound()
+method checkedName*(x: Base): string {.base.} =
+  if x.name.len == 0:
+    raise newException(ValueError, "missing name")
+  x.name
+method checkedName*(x: ProducerChild): string =
+  if x.data.len == 0:
+    raise newException(ValueError, "missing child data")
+  x.data
 """)
 
   # `Base` becomes a stand-in. Its module is inferred, and its public
@@ -134,12 +158,20 @@ block aliasOfInferredStandIn:
   let child = ChildAlias(data: "alias")
   doAssert roundtripAlias(child).data == "alias"
   doAssert roundtripAliases(@[child])[0].data == "alias"
+  doAssert combineLabels(Base(name: "one"), Base(name: " two")) == "one two"
   doAssert hasFlag(child, flagA)
 
 block emptyDefaults:
   doAssert defaultInputCount() == 0
   doAssert defaultInputCount(input = @["one"]) == 1
   doAssert defaultInputCount(DefaultOptions(count: 2)) == 2
+  doAssert defaultLabels() == "OK / Cancel"
+  doAssert defaultLevels() == 13
+  doAssert defaultUpperBound() == float32.high
+  doAssert defaultLowerBound() == int16.low
+  doAssert checkedName(Base(ChildAlias(data: "alias"))) == "alias"
+  doAssertRaises(ValueError):
+    discard checkedName(Base(ChildAlias()))
 """)
   discard run(@[
     compiler, "c", "-r", "--mm:arc", "-d:useMalloc", "--noNimblePath",

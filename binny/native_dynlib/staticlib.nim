@@ -4,7 +4,7 @@
 ## C artifacts, keeps the selected routines live across whole-program dead-code
 ## elimination, and promotes their Mach-O or ELF symbols after archiving.
 
-import std/[algorithm, cmdline, json, options, os, osproc, sequtils, sets, streams, strutils, tables, tempfiles]
+import std/[algorithm, cmdline, json, options, os, osproc, sequtils, sets, sha1, streams, strutils, tables, tempfiles]
 import nif/[bif, nifcore, nifcoreparse, nifqueries]
 import cachepaths
 import exportconfig
@@ -291,9 +291,23 @@ proc readModuleSource*(module: var BifModule): string =
     result = source.strVal
   cursor.endRead()
 
+proc incrementalSemanticDir(nimcacheDir, backendDir: string): string =
+  ## The IC driver keys its semantic cache by the active build arguments.
+  let colocated = backendDir.parentDir.parentDir.parentDir / "sem"
+  if dirExists(colocated):
+    return colocated
+  let stamp = nimcacheDir / "ic_build_args.txt"
+  if fileExists(stamp):
+    let signature = $secureHash(readFile(stamp))
+    let configured = nimcacheDir / "configs" / signature / "sem"
+    if dirExists(configured):
+      return configured
+  result = colocated
+
 iterator semanticBifPaths*(nimcacheDir: string): string =
   var backendDir = incrementalBackendDir(nimcacheDir)
   if backendDir != nimcacheDir:
+    var sem: string
     let stamp = readFile(nimcacheDir / "ic_link_args.txt").splitLines()
     let statePath = nimcacheDir / "binny_native_build.json"
     if stamp.len >= 2 and fileExists(statePath):
@@ -302,7 +316,9 @@ iterator semanticBifPaths*(nimcacheDir: string): string =
         # The generated entry point can move generic instances to other BIFs.
         # Keep the producer's semantic view and resolve it against the new C.
         backendDir = state["semanticBackendDir"].getStr
-    let sem = backendDir.parentDir.parentDir.parentDir / "sem"
+        sem = state.getOrDefault("semanticDir").getStr
+    if sem.len == 0:
+      sem = incrementalSemanticDir(nimcacheDir, backendDir)
     let main = sem / "main" / backendDir.extractFilename
     for path in walkFiles(main / "*.s.bif"):
       yield path
@@ -1750,7 +1766,7 @@ proc binnyInlineThunk(
         name.eqIdent("noreturn")):
       continue
     if name.kind notin {nnkIdent, nnkSym} or $name notin [
-      "inline", "exportc", "extern", "dynlib", "importc", "header", "noinline", "used"
+      "base", "inline", "exportc", "extern", "dynlib", "importc", "header", "noinline", "used"
     ]:
       pragmas.add pragma.copyNimTree
   # Nim treats noinline as a calling convention that changes aggregate returns.
@@ -2185,12 +2201,14 @@ proc prepareNativeRoutines*(
       let
         hooks = nativeHookSymbols(nimcacheDir, sourceRoot)
         thunks = writeCBackendRoot(cRootSource, mainSource, routines, hooks, [])
+        backendDir = incrementalBackendDir(nimcacheDir)
       writeFile(statePath, (%*{
         "backend": "ic",
         "thunks": thunks,
         "mainSource": normalizedAbsolutePath(mainSource),
         "rootSource": normalizedAbsolutePath(cRootSource),
-        "semanticBackendDir": incrementalBackendDir(nimcacheDir),
+        "semanticBackendDir": backendDir,
+        "semanticDir": incrementalSemanticDir(nimcacheDir, backendDir),
       }).pretty)
     else:
       discard rootPublicRoutines(nimcacheDir, sourceRoot, mainSource, exportConfig)
