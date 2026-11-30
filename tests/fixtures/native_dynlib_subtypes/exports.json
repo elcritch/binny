@@ -3,9 +3,25 @@
     {
       "source": "producer.nim",
       "name": "*"
+    },
+    {
+      "source": "timing.nim",
+      "name": "recordTiming"
+    },
+    {
+      "source": "timing.nim",
+      "name": "lastTiming"
+    }
+  ],
+  "includeIterators": [{"source": "timing.nim", "name": "timingOffsets"}],
+  "includeTemplates": [
+    {
+      "source": "timing.nim",
+      "name": "withTiming"
     }
   ],
   "typeImports": [
+    {"name": "UnusedChoice", "source": "types.nim", "module": "types"},
     {
       "name": "Base",
       "module": "types",
@@ -22,6 +38,10 @@
     {
       "name": "Hidden",
       "source": "producer.nim"
+    },
+    {
+      "name": "NativeTextStorage",
+      "source": "../contracts_a.nim"
     }
   ]
 }

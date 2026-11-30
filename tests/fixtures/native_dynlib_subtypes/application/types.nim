@@ -30,3 +30,6 @@ proc isNil*(x: Base): bool =
 
 method number*(x: Base): int {.base, raises: [].} =
   1
+
+type UnusedChoice* = enum
+  firstChoice, secondChoice

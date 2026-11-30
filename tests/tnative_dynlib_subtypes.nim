@@ -1,4 +1,4 @@
-import std/[assertions, os, osproc, sequtils, strutils, tempfiles]
+import std/[assertions, json, os, osproc, sequtils, strutils, tempfiles]
 import binny/native_dynlib
 
 proc run(arguments: openArray[string]): string =
@@ -50,11 +50,22 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
   cpp[1] = "cpp"
   expectFailure(cpp & @["--compileOnly", temporary / "consumer.nim"], "Shared subclassable native references require nim c")
   discard run(base & @["-r", temporary / "consumer.nim"])
-  var exports = loadNativeExportConfig(temporary / "exports.json")
-  exports.bindingModules = @[
-    NativeBindingModule(path: "headers/widgets", sources: @["producer.nim"]),
-    NativeBindingModule(path: "headers/base", sources: @["types.nim", "../protocol.nim"]),
+  var projectionConfig = parseFile(temporary / "exports.json")
+  projectionConfig["bindingModules"] = %*{
+    "headers/widgets": ["producer.nim"],
+    "headers/base": ["types.nim", "../protocol.nim"],
+    "headers/contracts_a": ["facade_a.nim"],
+    "headers/contracts_b": ["facade_b.nim"],
+    "headers/repeated": ["facade_repeat.nim"],
+  }
+  projectionConfig["clientSources"] = %*{"headers/widgets": ["clienthelpers.nim"]}
+  projectionConfig["excludeDeclarations"] = %*[
+    {"name": "skippedContract", "source": "../contracts_a.nim"},
+    {"name": "scopedContract", "bindingModule": "headers/repeated"},
   ]
+  let projectionConfigPath = temporary / "projection.json"
+  writeFile(projectionConfigPath, $projectionConfig)
+  let exports = loadNativeExportConfig(projectionConfigPath)
   let headers = initBifNativeBindingsConfig(
     source,
     temporary / "cache/c/producer",
@@ -89,6 +100,9 @@ import headers/widgets, split_abi
 
 doAssert formatLabel() == "widget!widget!"
 doAssert formatLabel("test", LabelStyle.plain, 1) == "test"
+doAssert widgets.clientLabel() == "clientclient"
+doAssert split_abi.clientLabel() == "clientclient"
+static: doAssert not declared(base.clientLabel)
 doAssert decoratedLabel() == nativeDecoratedLabel()
 doAssert widgets.widgetDescription() == "projected widget"
 static: doAssert not compiles(useLabelStyle())
@@ -96,10 +110,95 @@ doAssert useLabelStyle(LabelStyle.annotated) == LabelStyle.annotated
 """,
   )
   discard run(base & @["-r", declarationConsumer])
+  let contractConsumer = temporary / "contract_consumer.nim"
+  writeFile(contractConsumer, """
+import std/assertions
+from std/times import initDuration
+import headers/[contracts_a, repeated]
+from headers/base import nil
+from headers/contracts_b import nil
+from split_abi import nil
+from subtypes_abi import nil
+
+doAssert projectedContract() == 42
+doAssert contracts_a.projectedContract() == 42
+doAssert repeated.projectedContract() == 42
+doAssert contracts_b.projectedContract() == 73
+doAssert subtypes_abi.projectedContract() == 42
+doAssert contracts_a.projectedScoped() == 3
+doAssert projectedLevel(ContractLevel(5)) == 5
+doAssert projectedAttributed(default(ContractAttributedString)) == sizeof(pointer)
+doAssert projectedKind() == 1
+doAssert subtypes_abi.projectedKind() == 1
+static:
+  doAssert base.UnusedChoice is split_abi.UnusedChoice
+  doAssert not declared(contracts_a.parentDescription)
+  doAssert not declared(subtypes_abi.parentDescription)
+  doAssert not declared(contracts_a.projectedExcepted)
+  doAssert not declared(contracts_a.projectedSkipped)
+  doAssert not declared(split_abi.projectedSkipped)
+  doAssert not declared(contracts_a.projectedPrivate)
+  doAssert not declared(split_abi.PrivatePayload)
+  doAssert not declared(contracts_a.PrivateKind)
+  doAssert not declared(split_abi.PrivateKind)
+  doAssert not declared(subtypes_abi.PrivateKind)
+  doAssert not declared(split_abi.pkSecond)
+  doAssert not declared(repeated.projectedScoped)
+  doAssert not declared(base.withTiming)
+  doAssert not declared(base.timingOffsets)
+  doAssert not declared(contracts_b.withTiming)
+  doAssert not declared(contracts_a.unselectedTiming)
+  doAssert not declared(split_abi.unselectedTiming)
+  doAssert not declared(contracts_a.initDuration)
+
+var calls = 0
+withTiming():
+  doAssert lastTiming() == 5
+  var offsets: seq[int64]
+  for offset in timingOffsets(2):
+    offsets.add offset
+  doAssert offsets == @[5'i64, 6'i64]
+  inc calls
+doAssert calls == 1
+doAssert lastTiming() == -1
+
+doAssertRaises ValueError:
+  repeated.withTiming((block:
+    doAssert lastTiming() == 11
+    raise newException(ValueError, "timed body failed")),
+    delay = initDuration(milliseconds = 11))
+doAssert lastTiming() == -1
+
+subtypes_abi.withTiming():
+  doAssert subtypes_abi.lastTiming() == 5
+doAssert subtypes_abi.lastTiming() == -1
+""")
+  discard run(base & @["-r", contractConsumer])
+  let manifest = readFile(temporary / "consumer-cache/consumer.json")
+  let producer_modules = ["producer.nim", "timing.nim", "facade_a.nim",
+      "facade_repeat.nim"]
+  for module in producer_modules:
+    doAssert module notin manifest, "native client compiled " & module
+  block private_template_dependency:
+    projectionConfig["includeTemplates"] = %*[
+      {"name": "usesPrivateTiming", "source": "timing.nim"},
+    ]
+    writeFile(projectionConfigPath, $projectionConfig)
+    var unsupported = headers
+    unsupported.exportConfig = loadNativeExportConfig(projectionConfigPath)
+    let output = temporary / "unsupported_abi.nim"
+    try:
+      discard unsupported.writeNativeBindings(output)
+      doAssert false, "a projected template cannot call a private producer routine"
+    except ValueError as error:
+      doAssert "privateTiming" in error.msg, error.msg
+    doAssert not fileExists(output)
   # The shared base must remain available for conversions even when only its
   # opaque descendant appears in the exported routine signatures.
   var descendantOnly = loadNativeExportConfig(temporary / "exports.json")
   descendantOnly.includeProcs = @[includeProc("makeHidden", "producer.nim")]
+  descendantOnly.includeTemplates = @[]
+  descendantOnly.includeIterators = @[]
   descendantOnly.typeImports = descendantOnly.typeImports.filterIt(it.name == "Base")
   let minimal = initBifNativeBindingsConfig(
     source,

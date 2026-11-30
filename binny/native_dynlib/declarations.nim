@@ -5,6 +5,7 @@ import std/[macrocache, macros]
 const
   nativeNimDeclarationPrefix* = "binnyNativeNimDeclaration"
   nativeNimDeclarationFormat* = "binny-native-nim-v1\n"
+  publicNativeNimPrefix* = "binnyPublicNativeNimDeclaration"
   registeredDeclarations = CacheTable"binny.nativeNim.registered.v1"
 
 macro registerNativeNim*(symbol: typed, body: untyped): untyped =
@@ -13,6 +14,42 @@ macro registerNativeNim*(symbol: typed, body: untyped): untyped =
   when defined(binnyNativeDynlibProducer):
     symbol.expectKind nnkSym
     registeredDeclarations[symbol.signatureHash] = newLit(body.repr)
+
+when defined(binnyNativeDynlibProducer):
+  macro emitPublicNativeNim(body: untyped, symbol: typed, requirements: varargs[typed]): untyped =
+    symbol.expectKind nnkSym
+    let metadata = genSym(nskTemplate, publicNativeNimPrefix)
+    let dependencies = newNimNode(nnkTupleConstr)
+    let types = newNimNode(nnkTupleConstr)
+    proc addTypes(node: NimNode) =
+      if node.kind == nnkSym:
+        if node.symKind == nskType:
+          types.add node
+      else:
+        for child in node:
+          addTypes(child)
+    for requirement in requirements:
+      if requirement.typeKind == ntyTypeDesc:
+        addTypes(requirement)
+      else:
+        requirement.expectKind nnkSym
+        dependencies.add requirement
+    let payload = newTree(nnkTupleConstr, symbol, newLit(body.repr & "\n"), dependencies, types)
+    # The template body retains the bound symbol even for constants that would
+    # otherwise fold to a literal in a typed expression.
+    result = quote do:
+      template `metadata`(): untyped {.used.} = `payload`
+
+macro registerPublicNativeNim*(args: varargs[untyped]): untyped =
+  ## Projects client code wherever the producer publicly exposes this symbol.
+  ## Additional arguments name prerequisite declarations or types used by the
+  ## body, which may also import independent modules available to consumers.
+  when defined(binnyNativeDynlibProducer):
+    if args.len < 2:
+      error("registerPublicNativeNim expects a symbol and a declaration body", args)
+    result = newCall(bindSym"emitPublicNativeNim", args[^1], args[0])
+    for index in 1 ..< args.len - 1:
+      result.add args[index]
 
 macro emitNativeNim(bindingModule, client, shared: static[string],
                     symbols: varargs[typed]): untyped =

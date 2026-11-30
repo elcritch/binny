@@ -82,3 +82,5 @@ nativeNim:
 
 proc nativeDecoratedLabel*(): string {.raises: [].} =
   decoratedLabel()
+import ./[facade_a, facade_b, facade_repeat]
+export facade_a

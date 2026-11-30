@@ -77,6 +77,7 @@ block native_export_config_loads_json:
   configFile.write(
     """
 {
+  "includeTemplates": [{"name": "withFrame", "source": "drawing.nim"}],
   "includeProcs": [
     {"source": "bindings/*.nim", "name": "*"},
     {"source": "../support.nim", "name": "load*", "typeArgs": ["../backend.nim:State"],
@@ -99,6 +100,7 @@ block native_export_config_loads_json:
   configFile.close()
 
   let config = loadNativeExportConfig(configPath)
+  doAssert config.includeTemplates == @[includeTemplate("withFrame", "drawing.nim")]
   doAssert config.includeProcs.len == 2
   doAssert config.excludeProcs.len == 2
   doAssert not config.requireMatches
@@ -123,6 +125,14 @@ block native_export_config_rejects_malformed_parameter_types:
     writeFile(configPath, """{"includeProcs":[{"name":"render","paramTypes":""" & value & "}]}")
     doAssertRaises NativeExportConfigError:
       discard loadNativeExportConfig(configPath)
+
+block template_selectors_reject_unsupported_signature_filters:
+  let (file, path) = createTempFile("binny-template-selector-", ".json")
+  file.close()
+  defer: removeFile(path)
+  writeFile(path, """{"includeTemplates":[{"name":"withFrame","paramTypes":[]}]}""")
+  doAssertRaises NativeExportConfigError:
+    discard loadNativeExportConfig(path)
 
 block native_export_config_rejects_invalid_opaque_types:
   doAssert opaqueType("Renderer", "foo\\bar.nim").source == "foo/bar.nim"
@@ -625,6 +635,15 @@ block generated_module_declares_case_enums_before_records:
   let generated = generateNativeModule(api)
   doAssert generated.find("Kind* = enum") < generated.find("Config* = object")
   doAssert "case kind*: Kind\n    of empty:" in generated
+
+block internal_anonymous_types_do_not_require_client_layout_assertions:
+  let
+    hiddenRef = "`t22.1.fixture"
+    api = NativeApi(libraryName: "libfixture", initSymbol: "FixtureInit", types: @[
+      NativeType(kind: ntRef, nifSymbol: hiddenRef, typeId: hiddenRef,
+        elementTypeSymbol: "`t17.2.fixture", size: 8, alignment: 8),
+    ])
+  doAssert "FixtureInit" in generateBindingRuntime(api)
 
 block generated_module_reuses_imported_types:
   let api = NativeApi(

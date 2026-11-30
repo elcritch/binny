@@ -3,6 +3,7 @@ import ./nif/[bif, nifcoreparse, nifqueries]
 import exportconfig
 import genericexports
 import model
+import publicdeclarations
 import staticlib
 import "$nim"/compiler/[astdef, idents]
 
@@ -2086,33 +2087,40 @@ proc applyTypeImports(
     api: var NativeApi, typeImports: openArray[NativeTypeImport],
     layouts: Table[string, AbiTypeEntry],
     modules: openArray[BifModule], nimcacheDir, sourceRoot: string,
+    unmaterializedTypes: var seq[NativeType],
 ) =
   var moduleSources: Table[string, string]
   let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
   for module in modules:
     moduleSources[module.identity] = module.sourcePath
-  for typeImport in typeImports:
-    var matchingIndex = -1
-    for index, typ in api.types:
-      if typ.name != typeImport.name:
-        continue
-      if not includeProc(typeImport.name, typeImport.source).matchesNativeSource(
+  proc matchingType(types: openArray[NativeType], selector: NativeProcSelector): int =
+    result = -1
+    for index, typ in types:
+      if typ.name != selector.name or not selector.matchesNativeSource(
           moduleSources.getOrDefault(symbolModule(typ.nifSymbol)), sourceRoot,
-          compilerPaths, typ.name,
-        ):
+          compilerPaths, typ.name):
         continue
-      if matchingIndex >= 0:
-        fail(
-          "native type import " & typeImport.name &
-            " matches more than one ABI type; specify its producer source"
-        )
-      matchingIndex = index
-    if matchingIndex < 0:
-      fail(
-        "native type import " & typeImport.name &
-          " was not found in the generated native ABI"
-      )
-    api.types[matchingIndex].applyTypeImport(typeImport, layouts)
+      if result >= 0:
+        fail("native type import " & selector.name &
+          " matches more than one ABI type; specify its producer source")
+      result = index
+
+  for typeImport in typeImports:
+    let selector = includeProc(typeImport.name, typeImport.source)
+    let abiIndex = matchingType(api.types, selector)
+    if abiIndex >= 0:
+      api.types[abiIndex].applyTypeImport(typeImport, layouts)
+      continue
+    # A projected declaration may use a public type with no emitted C layout.
+    # Import the original Nim declaration even when no native routine uses it.
+    let sourceIndex = if typeImport.subclassable: -1 else: matchingType(unmaterializedTypes, selector)
+    if sourceIndex < 0:
+      fail("native type import " & typeImport.name &
+        " was not found in the generated native ABI")
+    var typ = unmaterializedTypes[sourceIndex]
+    unmaterializedTypes.delete sourceIndex
+    typ.applyTypeImport(typeImport, layouts)
+    api.types.add typ
 
 proc configuredGenericImports(
     imports: openArray[NativeTypeImport],
@@ -2220,6 +2228,7 @@ proc buildNativeApi(
     opaqueExports: openArray[NativeOpaqueExport],
     sourceRoot: string,
     defaultImports: openArray[NativeDefaultImport],
+    projections: openArray[PublicNativeProjection],
 ): NativeApi =
   var description = sourceDescription
   result.libraryName = description.libraryName
@@ -2260,7 +2269,13 @@ proc buildNativeApi(
         param.lowering = nlDirect
   var skipSystemModuleTypeSymbols: Table[string, bool]
   var stdContainerModules: Table[string, string]
-  var signatureTypeSymbols: Table[string, bool]
+  var signatureTypeSymbols, contractTypeSymbols: Table[string, bool]
+  # Projected client declarations can use types absent from native routines.
+  # Retain their compiler identities and follow the same ABI layout closure.
+  for projection in projections:
+    for symbol in projection.declaration.typeSymbols:
+      signatureTypeSymbols[symbol] = true
+      contractTypeSymbols[symbol] = true
   for item in description.procs:
     if item.returnTypeSymbol.len > 0:
       signatureTypeSymbols[item.returnTypeSymbol] = true
@@ -2294,7 +2309,7 @@ proc buildNativeApi(
   for moduleIndex, module in modules.mpairs:
     for nifSymbol, visibility, declaration in module.declarations:
       let moduleId = symbolModule(nifSymbol)
-      let inspectDeclaration = visibility == ivExported
+      let inspectDeclaration = visibility == ivExported or nifSymbol in contractTypeSymbols
       if inspectDeclaration:
         if not declaration.findChildTag("type").cursorIsNil and
             not declaration.findChildTag("type0").cursorIsNil:
@@ -2315,6 +2330,7 @@ proc buildNativeApi(
           )
           var typ: NativeType
           if parseNativeType(declaration, nifSymbol, typ):
+            typ.privateContractType = visibility != ivExported
             let typeKey = typ.nifSymbol & "\x1f" & typ.typeId
             if typeKey in seenSemanticTypes:
               continue
@@ -2364,10 +2380,10 @@ proc buildNativeApi(
     result.types.add typ
 
   result.applyTypeImports(
-    ordinary_imports, layouts, description.modules, nimcacheDir, sourceRoot
+    ordinary_imports, layouts, description.modules, nimcacheDir, sourceRoot, unmaterializedTypes
   )
   var opaqueTypes = importedTypeSymbols(result, layouts)
-  var selectedOpaqueTypes: Table[string, bool]
+  var selectedOpaqueTypes: Table[string, string]
   var hiddenOpaqueDependencies: Table[string, bool]
   var pointerSize = -1'i64
   var pointerAlignment = -1'i64
@@ -2619,10 +2635,10 @@ proc buildNativeApi(
       typ.baseTypeSymbol = ""
       typ.elementTypeSymbol = ""
       opaqueTypes[typ.typeId] = true
-      selectedOpaqueTypes[typ.typeId] = true
+      selectedOpaqueTypes[typ.typeId] = typ.nifSymbol
       for symbol in chain:
         opaqueTypes[symbol] = true
-        selectedOpaqueTypes[symbol] = true
+        selectedOpaqueTypes[symbol] = typ.nifSymbol
         if symbol != typ.typeId and symbol notin typ.equivalentTypeSymbols:
           typ.equivalentTypeSymbols.add symbol
       found = true
@@ -2664,6 +2680,13 @@ proc buildNativeApi(
   # Source aliases can name an already public dependency record. Retain the
   # selected opaque declaration as the canonical representation of that ABI ID,
   # rather than also exposing the original record under a second name.
+  for typ in result.types.mitems:
+    if typ.kind == ntAlias and typ.nifSymbol in signatureTypeSymbols and
+        typ.typeId in selectedOpaqueTypes and not typ.opaque:
+      # Contract source can refer to an alias after ABI canonicalization has
+      # absorbed its compiler type ID into the opaque declaration.
+      typ.elementTypeSymbol = selectedOpaqueTypes[typ.typeId]
+      typ.typeId = typ.nifSymbol
   result.types = result.types.filterIt(it.opaque or it.typeId notin selectedOpaqueTypes)
   # The standard library supplies these generic layouts. Their arguments
   # remain ABI dependencies, but their private storage declarations do not.
@@ -2872,7 +2895,7 @@ proc buildNativeApi(
       if symbol in requiredTypes:
         required = true
         break
-    if required:
+    if required or (typ.imported and typ.exported and typ.typeId notin layouts):
       publicTypes.add typ
   result.types = publicTypes
   if opaqueRefPayloads.len > 0 or sharedRefPayloads.len > 0:
@@ -2928,10 +2951,10 @@ proc readModuleSource*(path: string): string =
 proc findSemanticBif*(nimcacheDir, sourcePath: string): string =
   result = findSemanticBifPath(nimcacheDir, sourcePath)
 
-proc readBifNativeApi*(
+proc readBifNativeBindings*(
     nimcacheDir, sourceRoot, sourcePath, libraryName: string,
     exportConfig = NativeExportConfig(),
-): NativeApi =
+): tuple[api: NativeApi, projections: seq[PublicNativeProjection]] =
   ## Reconstructs a native API from semantic BIF and compiler C artifacts.
   let
     bifPath = findSemanticBif(nimcacheDir, sourcePath)
@@ -2957,7 +2980,8 @@ proc readBifNativeApi*(
   let selectedTypes = compiledOpaqueExports(
     nimcacheDir, sourceRoot, sourcePath, exportConfig, includeShared = true
   )
-  result = buildNativeApi(
+  result.projections = selectedPublicNativeDeclarations(nimcacheDir, sourceRoot, sourcePath, exportConfig)
+  result.api = buildNativeApi(
     nimcacheDir,
     bifPath,
     description,
@@ -2965,22 +2989,30 @@ proc readBifNativeApi*(
     selectedTypes.filterIt(not it.subclassable),
     sourceRoot,
     exportConfig.defaultImports,
+    result.projections,
   )
   for shared in selectedTypes:
     if not shared.subclassable: continue
     if not shared.rootRef:
       fail("subclassable native type must be a RootRef: " & shared.typeName)
     var matched = false
-    for typ in result.types.mitems:
+    for typ in result.api.types.mitems:
       if typ.nifSymbol == shared.nifSymbol and typ.imported:
         typ.sharedRootRef = true
         typ.sharedHookPrefix = shared.hookPrefix
         matched = true
     if not matched:
       fail("subclassable native type was not imported: " & shared.typeName)
-  if result.procs.anyIt(it.mayRaise):
-    result.exceptionBridgeSymbol = nativeExceptionBridgeSymbol(nimcacheDir)
-    if result.exceptionBridgeSymbol.len == 0:
+  if result.api.procs.anyIt(it.mayRaise):
+    result.api.exceptionBridgeSymbol = nativeExceptionBridgeSymbol(nimcacheDir)
+    if result.api.exceptionBridgeSymbol.len == 0:
       fail(
         "raising native exports require a prepared goto exception bridge"
       )
+
+proc readBifNativeApi*(
+    nimcacheDir, sourceRoot, sourcePath, libraryName: string,
+    exportConfig = NativeExportConfig(),
+): NativeApi =
+  ## Reads the ABI alone when generated Nim declarations are not needed by the caller.
+  readBifNativeBindings(nimcacheDir, sourceRoot, sourcePath, libraryName, exportConfig).api
