@@ -8,6 +8,13 @@ type
     vpHidden
     vpOpaque
 
+  AccessibilityTrait* = enum
+    atButton
+    atHeader
+
+  AccessibilityTraits* = set[AccessibilityTrait]
+    ## A named set, as merenda's core/types.nim declares it.
+
   LayoutLimits* = object
     maxViews*: Natural
 
@@ -15,6 +22,7 @@ type
     xTag*: int
     xIdentifier*: string
     xProps*: set[ViewProperty]
+    xAccessibilityTraits*: AccessibilityTraits
     xFrame*: Rect
     xBackgroundColor*: Color
     xSubviews*: seq[View]

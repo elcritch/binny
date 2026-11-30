@@ -33,10 +33,12 @@ The replacement contains the type, not its fields' implementation:
   constants and calls selected in `defaultImports`.
 - Enums those fields use that are not selected in `typeImports`, such as a
   `set[TableViewOption]` field's element, move to a generated
-  `binnyStandInEnums` module shared by the stand-ins and the bindings.
+  `binnyStandInEnums` module shared by the stand-ins and the bindings. A
+  named set or sequence of them, such as `Traits = set[Trait]`, moves too.
 - Private fields, and exported fields of other types, become padding. Use
   the producer's procedures to read or change them, as a native consumer
-  would for private fields.
+  would for private fields. Types only that storage uses, such as a private
+  subclass kept in a private table, stay in the library.
 - Destroying an object runs the producer's destructor for its stand-in
   part. Consumer subclasses add their own fields after it.
 - A field default the replacement cannot reproduce stops generation: a

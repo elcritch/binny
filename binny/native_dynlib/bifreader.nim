@@ -2836,13 +2836,57 @@ proc buildNativeApi(
 
   var skipInternalTypes: Table[string, bool]
 
+  # A stand-in pads its private fields and `case` sections, like an opaque
+  # payload. Types only that storage uses, such as a private subclass in a
+  # private table, stay in the producer. Stand-ins, shared roots and imported
+  # declarations keep their own treatment, so the walk stops at them.
+  var declaredTypes: Table[string, bool]
+  for typ in result.types:
+    if typ.standIn or typ.sharedRootRef or
+        typ.imported and typ.kind != ntImportedGeneric:
+      for symbol in [typ.typeId, typ.nifSymbol, objectPayload(typ.typeId, layouts)]:
+        if symbol.len > 0:
+          declaredTypes[symbol] = true
+      for symbol in typ.equivalentTypeSymbols:
+        declaredTypes[symbol] = true
+  var paddedTypes: Table[string, bool]
+  for typ in result.types:
+    if not typ.standIn:
+      continue
+    for part in typ.record:
+      case part.kind
+      of nrField:
+        if not part.field.exported:
+          collectReferencedType(
+            part.field.typeSymbol, layouts, paddedTypes, skipInternalTypes, declaredTypes
+          )
+      of nrCase:
+        collectReferencedRecordDependencies(
+          @[part], layouts, paddedTypes, skipInternalTypes, declaredTypes
+        )
+  var previousPaddedCount = -1
+  while previousPaddedCount != paddedTypes.len:
+    previousPaddedCount = paddedTypes.len
+    for typ in result.types:
+      if typ.kind == ntImportedGeneric and typ.typeId in paddedTypes:
+        for argument in typ.genericArguments:
+          collectReferencedType(
+            argument, layouts, paddedTypes, skipInternalTypes, declaredTypes
+          )
+  for symbol in paddedTypes.keys:
+    if symbol notin declaredTypes:
+      hiddenOpaqueDependencies[symbol] = true
+
   var requiredTypes: Table[string, bool]
   for typ in result.types:
     let moduleIdentity = symbolModule(typ.nifSymbol)
     let isSignatureType =
       typ.nifSymbol in signatureTypeSymbols or typ.typeId in signatureTypeSymbols
+    # A generic instance belongs to whichever module realized it, often in a
+    # private proc. It is required only where a signature or mirrored field uses it.
     let isMaterializedSemanticType =
-      typ.kind != ntAlias and moduleIdentity in applicationModules and
+      typ.kind notin {ntAlias, ntImportedGeneric} and
+      moduleIdentity in applicationModules and
       (typ.opaque or typ.typeId notin hiddenOpaqueDependencies)
     if typ.opaqueRef or typ.sharedRootRef or isSignatureType or isMaterializedSemanticType:
       if moduleIdentity.len > 0 and moduleIdentity in skipSystemModuleTypeSymbols:
@@ -2972,15 +3016,21 @@ proc buildNativeApi(
       # A private intermediate reachable only through opaque refs is never
       # emitted, so only check types retained for the consumer.
       let payload = objectPayload(typ.typeId, layouts)
+      # Name an anonymous payload by its source declaration, not the
+      # generated `NativeAbi` name.
+      var name = typ.name
+      if name.startsWith("NativeAbi") and payload in layouts and
+          layouts[payload].semanticTypeSymbol.len > 0:
+        name = symbolBase(layouts[payload].semanticTypeSymbol).split(':')[0]
       for ancestor in objectAncestors(payload, layouts):
         if ancestor in opaqueRefPayloads:
           fail(
-            "concrete type " & typ.name & " inherits from opaque " &
+            "concrete type " & name & " inherits from opaque " &
             symbolBase(opaqueRefPayloads[ancestor]) &
             ". Select the derived reference in opaqueTypes."
           )
         if ancestor in sharedRefPayloads:
-          fail("concrete type " & typ.name & " inherits from shared " &
+          fail("concrete type " & name & " inherits from shared " &
             symbolBase(sharedRefPayloads[ancestor].symbol) &
             ". Select its original declaration in typeImports or its reference in opaqueTypes.")
   # Anonymous ref objects need the compiler's ``tyRef`` symbol mapped to

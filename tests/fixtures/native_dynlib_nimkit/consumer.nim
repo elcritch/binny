@@ -64,4 +64,25 @@ block producer_table:
   doAssert TableView(asView).xRowCount == 5
   doAssert TableView(asView).xOptions == {tvoPointerRowHighlights, tvoFocusedRowHighlight}
 
+block binding_scope:
+  # An inferred stand-in whose private table holds a private Responder
+  # subclass. The private types stay in the library.
+  let scope = newBindingScope(BindingOptions(preview: true))
+  doAssert bindingCount(scope) == 1
+  let responder: Responder = scope
+  doAssert responder of BindingScope
+
+block private_table_instance:
+  # A private subclass of an inferred stand-in, held in a private table that
+  # only producer procs realize, stays in the library.
+  let markdown = newMarkdownView()
+  doAssert headingCount(markdown) == 1
+  doAssert markdown.xSubviews.len == 1
+
+block named_set_field:
+  # A named set alias is spelled with the stand-in enum module.
+  let view = newView(rect(0, 0, 1, 1))
+  view.xAccessibilityTraits.incl atHeader
+  doAssert atHeader in view.xAccessibilityTraits
+
 echo "nimkit consumer OK"

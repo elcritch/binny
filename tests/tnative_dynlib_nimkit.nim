@@ -46,7 +46,8 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
       "Button* = ref object of controls.Control",
       "TableView* = ref object of controls.Control",
       "xEnabled* {.align(8).}: bool = true",
-      "TableViewOption* {.size: 1.} = enum"]:
+      "TableViewOption* {.size: 1.} = enum",
+      "AccessibilityTraits* = set[AccessibilityTrait]"]:
     doAssert declaration in generated, declaration & "\n" & generated
 
   # The consumer sees the shared dependency, never the application modules.

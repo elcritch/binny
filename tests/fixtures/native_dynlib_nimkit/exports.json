@@ -19,6 +19,14 @@
     {
       "source": "tablecore.nim",
       "name": "*"
+    },
+    {
+      "source": "viewbindings.nim",
+      "name": "*"
+    },
+    {
+      "source": "markdownviews.nim",
+      "name": "*"
     }
   ],
   "typeImports": [
