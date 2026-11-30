@@ -58,6 +58,7 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     "headers/contracts_b": ["facade_b.nim"],
     "headers/repeated": ["facade_repeat.nim"],
   }
+  projectionConfig["clientSources"] = %*{"headers/widgets": ["clienthelpers.nim"]}
   projectionConfig["excludeDeclarations"] = %*[
     {"name": "skippedContract", "source": "../contracts_a.nim"},
     {"name": "scopedContract", "bindingModule": "headers/repeated"},
@@ -99,6 +100,9 @@ import headers/widgets, split_abi
 
 doAssert formatLabel() == "widget!widget!"
 doAssert formatLabel("test", LabelStyle.plain, 1) == "test"
+doAssert widgets.clientLabel() == "clientclient"
+doAssert split_abi.clientLabel() == "clientclient"
+static: doAssert not declared(base.clientLabel)
 doAssert decoratedLabel() == nativeDecoratedLabel()
 doAssert widgets.widgetDescription() == "projected widget"
 static: doAssert not compiles(useLabelStyle())

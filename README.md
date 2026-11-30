@@ -165,6 +165,22 @@ The body expands in the consumer. Select any producer procedures it calls throug
 the usual native export configuration. This lets the template handle a caller's
 code block while the work inside a selected procedure runs in the library.
 
+### Include client source files
+
+Use `clientSources` for shared Nim source that needs to compile in a facade
+alongside its generated bindings. The files are included in order and can use
+types and routines available to the generated facade.
+
+```json
+{
+  "bindingModules": {"plugin/bindings/app": ["app.nim"]},
+  "clientSources": {"plugin/bindings/app": ["appclient.nim"]}
+}
+```
+
+Paths are relative to the producer source root. Keep the listed source files
+with the generated bindings when distributing them.
+
 ### Include Nim declarations in generated bindings
 
 Use `nativeNim` for templates or macro invocations that consumers must compile

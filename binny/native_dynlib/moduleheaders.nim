@@ -267,7 +267,8 @@ proc generateModuleHeaders*(
 
   if modules.len > 0:
     for owner, declarations in nativeDeclarations(nimcacheDir, sourceRoot, sourcePath, modules):
-      if declarations.len == 0:
+      let sources = modules[owner].clientSources
+      if declarations.len == 0 and sources.len == 0:
         continue
       let name = "declarations" & $owner
       let shard = parts / name
@@ -278,6 +279,11 @@ proc generateModuleHeaders*(
         if projection.declaration.ordinaryTemplate and owner in projection.owners:
           content.add "import ./" & publicShards[projection.declaration.symbol] & "\n"
       content.add declarations.join("\n")
+      for file in sources:
+        let source = sourceRoot / file
+        if not fileExists(source):
+          raise newException(NativeArtifactError, "native client source does not exist: " & source)
+        content.add "\ninclude " & importPath(expandFilename(source), shard).escape & "\n"
       result.add (shard & ".nim", content)
       all.add "import " & importPath(shard, output) & "\nexport " & name & "\n"
       headers[owner].content.add "import " & importPath(shard, headers[owner].path) &

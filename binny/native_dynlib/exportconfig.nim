@@ -45,6 +45,7 @@ type
     ## Output import path and producer-relative modules whose public interfaces it mirrors.
     path*: string
     sources*: seq[string]
+    clientSources*: seq[string] ## Source files included in this generated facade.
 
   NativeDeclarationSelector* = object
     ## Excludes a registered declaration from projection. An empty
@@ -181,6 +182,14 @@ proc validateNativeExportConfig*(config: NativeExportConfig) =
     for source in header.sources:
       if source.len == 0 or source.isAbsolute:
         fail("binding module source must be relative: " & source)
+    var clientPaths: seq[string]
+    for source in header.clientSources:
+      if source.len == 0 or source.isAbsolute or not source.endsWith(".nim"):
+        fail("client source must be a relative Nim filename: " & source)
+      let normalized = normalizedPath(source)
+      if normalized in clientPaths:
+        fail("duplicate client source in " & header.path & ": " & source)
+      clientPaths.add normalized
   for selector in config.excludeProcs:
     selector.validateSelector("native export exclusion")
   for selector in config.includeProcs:
@@ -353,7 +362,7 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
   root.requireObject("native export config")
   root.rejectUnknownFields(
     ["includeProcs", "excludeProcs", "requireMatches", "typeImports", "opaqueTypes",
-      "bindingModules", "defaultImports", "excludeDeclarations", "includeTemplates", "includeIterators"],
+      "bindingModules", "defaultImports", "excludeDeclarations", "includeTemplates", "includeIterators", "clientSources"],
     "native export config",
   )
 
@@ -432,6 +441,19 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
           fail("bindingModules sources must be strings: " & path)
         header.sources.add source.getStr
       bindingModules.add header
+
+  if root.hasKey("clientSources"):
+    let clientSources = root["clientSources"]
+    clientSources.requireObject("clientSources")
+    for path, sources in clientSources.pairs:
+      var index = -1
+      for i, binding in bindingModules:
+        if binding.path == path:
+          index = i
+          break
+      if index < 0:
+        fail("unknown binding module in clientSources: " & path)
+      bindingModules[index].clientSources = parseTypeList(sources, "clientSources." & path)
 
   result = initNativeExportConfig(
     root.parseSelectors("excludeProcs"), requireMatches, root.parseSelectors("includeProcs"),
