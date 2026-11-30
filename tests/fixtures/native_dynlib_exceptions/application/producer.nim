@@ -1,5 +1,6 @@
 import portable/[math, types]
 import std/times as clock
+import inline_instances
 
 proc doubleValue*(value: int): int {.raises: [].} =
   value * 2

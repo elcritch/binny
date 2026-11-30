@@ -1138,6 +1138,8 @@ proc publicRoutineSymbols*(
             instance.declaration.routineCanRaise,
         genericOrigin: instance.origin, sourceLine: int(position.line),
         sourceColumn: int(position.col),
+        # Includes retain their declaration file, distinct from the owning module.
+        declarationFile: instance.declaration.lineInfoFile,
         iteratorRoutine: not instance.declaration.findChildTag("iterator").cursorIsNil,
       )
 

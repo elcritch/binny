@@ -59,6 +59,10 @@ block converted_varargs:
 block wildcard_generic_instance:
   doAssert firstValue([6, 7]) == 6
 
+block cross_module_inline_instances:
+  doAssert inlineDirect(20) == 21
+  doAssert inlineIncluded(20) == 22
+
 block inferred_effect:
   try:
     inferredFailure()

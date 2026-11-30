@@ -1,6 +1,7 @@
 {
   "includeProcs": [
     {"source": "producer.nim", "name": "*"},
+    {"source": "inline_generics.nim", "name": "*"},
     {"source": "$pkg/portable/math.nim", "name": "externalDouble"},
     {
       "source": "$pkg/portable/math.nim",
