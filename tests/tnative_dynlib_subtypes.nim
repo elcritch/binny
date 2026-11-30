@@ -82,6 +82,17 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     except ValueError as error:
       doAssert "inherits from shared Base" in error.msg, error.msg
   doAssert headers.writeNativeBindings(temporary / "split_abi.nim")
+  block shared_declaration_modules:
+    # Projections exported through the same facades share one module, so a
+    # consumer does not compile a C file per declaration.
+    var shards: seq[string]
+    for path in walkFiles(temporary / "split_abi_parts/publicDeclarations*.nim"):
+      shards.add readFile(path)
+    doAssert shards.len == 5, $shards.len
+    doAssert shards.countIt("template withTiming*" in it and
+      "iterator timingOffsets*" in it) == 1, shards.join("\n-----\n")
+    doAssert shards.countIt("template parentDescription*" in it and
+      "template projectedScoped*" notin it) == 1, shards.join("\n-----\n")
   let splitConsumer = temporary / "split_consumer.nim"
   writeFile(
     splitConsumer,

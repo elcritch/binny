@@ -87,6 +87,58 @@ proc nativeDeclarations(
       elif parts[1] in owners:
         result[owners[parts[1]]].add parts[2]
 
+type
+  ShardKey = tuple[owners, facades: seq[int], source: string, ordinaryTemplate: bool]
+
+  DeclarationShard = object
+    key: ShardKey
+    owners: seq[int]
+    content: string
+    emitted: HashSet[string]
+    ## Names and module aliases an import line brings into scope, mapped to
+    ## the module that supplies them.
+    bindings: Table[string, string]
+
+proc importBindings(line: string): seq[tuple[name, module: string]] =
+  let text = line.strip
+  if text.startsWith("from ") and " import " in text:
+    let parts = text[5 .. ^1].split(" import ", maxsplit = 1)
+    let target = parts[0].split(" as ", maxsplit = 1)
+    let module = target[0].strip
+    let alias = if target.len == 2: target[1].strip
+      else: module.split('/')[^1].strip(chars = {'.', ' '})
+    result.add (alias, module)
+    for name in parts[1].split(','):
+      result.add (name.strip, module)
+  elif text.startsWith("import ") and ',' notin text and '[' notin text:
+    let target = text[7 .. ^1].split(" as ", maxsplit = 1)
+    let module = target[0].strip
+    let alias = if target.len == 2: target[1].strip
+      else: module.split('/')[^1].strip(chars = {'.', ' '})
+    result.add (alias, module)
+
+proc acceptsImports(shard: DeclarationShard, lines: openArray[string]): bool =
+  for line in lines:
+    if line in shard.emitted:
+      continue
+    for (name, module) in importBindings(line):
+      let bound = shard.bindings.getOrDefault(name.nimIdentNormalize)
+      if bound.len > 0 and bound != module:
+        return false
+  true
+
+proc add(shard: var DeclarationShard, lines: openArray[string], body: string) =
+  for line in lines:
+    if line in shard.emitted:
+      continue
+    shard.emitted.incl line
+    shard.content.add line
+    for (name, module) in importBindings(line):
+      shard.bindings[name.nimIdentNormalize] = module
+  shard.content.add body
+  if not body.endsWith('\n'):
+    shard.content.add '\n'
+
 proc generateModuleHeaders*(
     api: NativeApi, nimcacheDir, sourceRoot, outputPath: string,
     modules: seq[NativeBindingModule], libraryNameStrdefine: bool, sourcePath = "",
@@ -208,7 +260,7 @@ proc generateModuleHeaders*(
       routineImports[0].add name
     inc index
 
-  var publicShards: Table[string, string]
+  var publicShards: Table[string, int]
   var contractFacades: Table[string, HashSet[int]]
   for projection in projections:
     contractFacades[projection.declaration.symbol] = projection.owners.toHashSet
@@ -219,11 +271,13 @@ proc generateModuleHeaders*(
       for owner in facades:
         contractFacades[dependency].incl owner
 
-  for index, projection in projections:
+  # Each Nim module becomes a C file in every consumer build, so projections
+  # with the same facades share a module. A projection starts a new one when
+  # an import would rebind a name an earlier body already sees, or when one of
+  # its prerequisites lives in a later module.
+  var shards: seq[DeclarationShard]
+  for projection in projections:
     let declaration = projection.declaration
-    let name = "publicDeclarations" & $index
-    let shard = parts / name
-    var content = generatedHeader & "import ./runtime as binnyRuntime\n"
     var availableRoutines: HashSet[string]
     if not declaration.ordinaryTemplate:
       for owner in contractFacades[declaration.symbol]:
@@ -248,30 +302,59 @@ proc generateModuleHeaders*(
           qualifiedRoutines[qualifier] = name
         selectedRoutines.mgetOrPut((name, qualifier), initHashSet[string]()).incl(
           nimIdentifier(symbol.semanticName))
+    var lines: seq[string]
     for name in sorted(toSeq(availableRoutines)):
-      content.add "import ./" & name & "\n"
+      lines.add "import ./" & name & "\n"
     for (shard, qualifier) in sorted(toSeq(selectedRoutines.keys)):
-      content.add "from ./" & shard &
+      lines.add "from ./" & shard &
         (if qualifier.len > 0: " as " & nimIdentifier(qualifier) else: "") &
         " import " & sorted(toSeq(selectedRoutines[(shard, qualifier)])).join(", ") & "\n"
     for line in sorted(toSeq(sourceImports)):
-      content.add line
+      lines.add line
     for typ in api.types:
       if typ.imported and (not typ.exported or typ.privateContractType) and
           typ.importModule.len > 0 and
           (typ.nifSymbol in declaration.typeSymbols or
            typ.equivalentTypeSymbols.anyIt(it in declaration.typeSymbols)):
-        content.add "from " & typ.importModule & " import " & nimIdentifier(typ.name) & "\n"
+        lines.add "from " & typ.importModule & " import " & nimIdentifier(typ.name) & "\n"
+    var dependencies: HashSet[int]
     for dependency in declaration.dependencies:
-      content.add "import ./" & publicShards[dependency] & "\n"
-    content.add declaration.body
-    publicShards[declaration.symbol] = name
-    result.add (shard & ".nim", content)
-    if projection.owners.len > 0:
-      all.add "import " & importPath(shard, output) & "\nexport " & name & "\n"
+      dependencies.incl publicShards[dependency]
+    let key = (
+      owners: sorted(projection.owners),
+      facades: sorted(toSeq(contractFacades[declaration.symbol])),
+      # Ordinary templates keep the scope of their own source module.
+      source: if declaration.ordinaryTemplate: declaration.source else: "",
+      ordinaryTemplate: declaration.ordinaryTemplate,
+    )
+    var target = -1
+    for candidate in countdown(shards.high, 0):
+      if shards[candidate].key != key:
+        continue
+      if dependencies.anyIt(it > candidate) or
+          not shards[candidate].acceptsImports(lines):
+        break
+      target = candidate
+      break
+    if target < 0:
+      target = shards.len
+      shards.add DeclarationShard(key: key, owners: projection.owners)
+    for dependency in dependencies:
+      if dependency != target:
+        lines.add "import ./publicDeclarations" & $dependency & "\n"
+    shards[target].add(lines, declaration.body)
+    publicShards[declaration.symbol] = target
+
+  for index, shard in shards:
+    let name = "publicDeclarations" & $index
+    let path = parts / name
+    result.add (path & ".nim", generatedHeader & "import ./runtime as binnyRuntime\n" &
+      shard.content)
+    if shard.owners.len > 0:
+      all.add "import " & importPath(path, output) & "\nexport " & name & "\n"
       if modules.len > 0:
-        for owner in projection.owners:
-          headers[owner].content.add "import " & importPath(shard, headers[owner].path) &
+        for owner in shard.owners:
+          headers[owner].content.add "import " & importPath(path, headers[owner].path) &
             "\nexport " & name & "\n"
 
   if modules.len > 0:
@@ -284,9 +367,13 @@ proc generateModuleHeaders*(
       var content = generatedHeader & "import ./runtime as binnyRuntime\n"
       for name in routineImports[owner]:
         content.add "import ./" & name & "\n"
+      var projectedShards: HashSet[string]
       for projection in projections:
         if projection.declaration.ordinaryTemplate and owner in projection.owners:
-          content.add "import ./" & publicShards[projection.declaration.symbol] & "\n"
+          let shard = "publicDeclarations" & $publicShards[projection.declaration.symbol]
+          if shard notin projectedShards:
+            projectedShards.incl shard
+            content.add "import ./" & shard & "\n"
       content.add declarations.join("\n")
       for file in sources:
         let source = sourceRoot / file
