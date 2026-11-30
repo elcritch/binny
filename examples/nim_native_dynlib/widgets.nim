@@ -25,8 +25,10 @@ proc newButton*(title: string): Button =
   Button(name: "button", title: title, extent: Extent(width: 80, height: 24))
 
 proc click*(widget: Widget) =
+  echo "clicking widget"
   inc widget.clicks
   if widget of Button:
+    echo "widget is a button subclass!"
     inc Button(widget).pressedCount
 
 proc clickCount*(widget: Widget): int =
