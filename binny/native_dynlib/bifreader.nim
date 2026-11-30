@@ -2144,6 +2144,9 @@ proc applyTypeImports(
     # A projected declaration may use a public type with no emitted C layout.
     # Import the original Nim declaration even when no native routine uses it.
     let sourceIndex = if typeImport.subclassable: -1 else: matchingType(unmaterializedTypes, selector)
+    # An inferred descendant that nothing compiled has no layout to share.
+    if sourceIndex < 0 and typeImport.inferred:
+      continue
     if sourceIndex < 0:
       fail("native type import " & typeImport.name &
         " was not found in the generated native ABI")
@@ -2689,7 +2692,7 @@ proc buildNativeApi(
         if symbol != typ.typeId and symbol notin typ.equivalentTypeSymbols:
           typ.equivalentTypeSymbols.add symbol
       found = true
-    if not found:
+    if not found and not opaque.inferred:
       fail("opaque type is absent from native ABI: " & opaque.typeName)
   var sharedRefPayloads: Table[string, tuple[symbol, module: string]]
   for shared in result.types:
@@ -3122,7 +3125,7 @@ proc readBifNativeBindings*(
         typ.standInFields = shared.fieldNames
         typ.standInDefaults = shared.fieldDefaults
         matched = true
-    if not matched:
+    if not matched and not shared.inferred:
       fail("subclassable native type was not imported: " & shared.typeName)
   if result.api.procs.anyIt(it.mayRaise):
     result.api.exceptionBridgeSymbol = nativeExceptionBridgeSymbol(nimcacheDir)

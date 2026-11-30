@@ -57,6 +57,7 @@ type
     subclassable*: bool
     ## Consumers receive a generated stand-in declaration, not the source module.
     standIn*: bool
+    inferred*: bool ## Selected by Binny for a public descendant.
     ## Exported fields declared by the type itself, in declaration order.
     fieldNames*: seq[string]
     ## Own fields with a default value. The value is
@@ -641,17 +642,18 @@ proc aliasTarget(declaration: Cursor): string =
 proc withInferredStandIns*(
     config: NativeExportConfig, nimcacheDir, sourceRoot, mainSource: string
 ): NativeExportConfig =
-  ## Adds public producer descendants of stand-in bases. A descendant becomes a
-  ## stand-in unless its module also supplies other imported records, which a
-  ## replacement module would hide; it is then an opaque reference. Explicit
-  ## type imports and opaque types keep their configured treatment.
+  ## Adds public producer descendants of stand-in and opaque bases. A
+  ## descendant of a stand-in becomes a stand-in unless its module also
+  ## supplies other imported records, which a replacement module would hide;
+  ## it is then an opaque reference, like a descendant of an opaque type.
+  ## Explicit type imports and opaque types keep their configured treatment.
   result = config
-  if not config.typeImports.anyIt(it.standIn): return
+  if not config.typeImports.anyIt(it.standIn) and config.opaqueTypes.len == 0: return
   let active = activeSemanticModules(nimcacheDir, mainSource)
   let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
   type Candidate = tuple[symbol, name, base, source, module: string]
   var candidates: seq[Candidate]
-  var standIns, configured, retainedModules: HashSet[string]
+  var standIns, opaques, configured, retainedModules: HashSet[string]
   var aliases: Table[string, string]
   for path in semanticBifPaths(nimcacheDir):
     let identity = bifModuleSuffix(path)
@@ -681,6 +683,7 @@ proc withInferredStandIns*(
       for item in config.opaqueTypes:
         if includeProc(item.name, item.source).matchesNativeSourcePaths(sourcePaths, name):
           configured.incl symbol
+          opaques.incl symbol
       if not sourceType.cursorIsNil and
           not sourceType.findChildTag("genericparams").cursorIsNil:
         continue
@@ -697,16 +700,20 @@ proc withInferredStandIns*(
   while changed:
     changed = false
     for candidate in candidates:
-      if candidate.symbol in configured or candidate.base notin standIns:
+      if candidate.symbol in configured or
+          (candidate.base notin standIns and candidate.base notin opaques):
         continue
       configured.incl candidate.symbol
-      if candidate.module in retainedModules:
-        result.opaqueTypes.add opaqueType(candidate.name, candidate.source)
+      if candidate.base in opaques or candidate.module in retainedModules:
+        opaques.incl candidate.symbol
+        var opaque = opaqueType(candidate.name, candidate.source)
+        opaque.inferred = true
+        result.opaqueTypes.add opaque
       else:
         standIns.incl candidate.symbol
-        result.typeImports.add importType(
-          candidate.name, "", source = candidate.source, standIn = true
-        )
+        var standIn = importType(candidate.name, "", source = candidate.source, standIn = true)
+        standIn.inferred = true
+        result.typeImports.add standIn
       changed = true
 
 proc nativeOpaqueExports*(
@@ -720,7 +727,9 @@ proc nativeOpaqueExports*(
   if includeShared:
     for item in config.typeImports:
       if item.subclassable:
-        selectors.add (opaqueType(item.name, item.source), true, item.standIn)
+        var selector = opaqueType(item.name, item.source)
+        selector.inferred = item.inferred
+        selectors.add (selector, true, item.standIn)
   if selectors.len == 0: return
   let active = activeSemanticModules(nimcacheDir, mainSource)
   let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
@@ -739,11 +748,14 @@ proc nativeOpaqueExports*(
             includeProc(selector.name, selector.source).matchesNativeSourcePaths(
               sourcePaths, symbol.semanticName
             ):
-          if shared:
-            let sourceType = declaration.findChildTag("type0")
-            if not sourceType.cursorIsNil and not sourceType.findChildTag("genericparams").cursorIsNil:
+          let sourceType = declaration.findChildTag("type0")
+          if not sourceType.cursorIsNil and not sourceType.findChildTag("genericparams").cursorIsNil:
+            if shared:
               fail("subclassable native type " & selector.name &
                 " requires a concrete reference; select a named specialization in typeImports")
+            fail("opaque native type " & selector.name & " is generic; declare a named " &
+              "specialization such as `Float" & selector.name & "* = " & selector.name &
+              "[float32]` and select that name in opaqueTypes")
           if standIn and declaration.refObjectBody.cursorIsNil:
             fail("stand-in native type " & selector.name &
               " must be declared as `ref object`")
@@ -754,6 +766,7 @@ proc nativeOpaqueExports*(
             hookPrefix: "binny_opaque_" & symbol.mangleCName,
             subclassable: shared,
             standIn: standIn,
+            inferred: selector.inferred,
             fieldNames: if standIn: declaration.exportedFieldNames else: @[],
             fieldDefaults: if standIn: declaration.fieldDefaults else: @[],
           )
@@ -1005,6 +1018,11 @@ proc publicRoutineSymbols*(
   var concrete_declarations: Table[string, Cursor]
   for instance in instances:
     if instance.origin in generic_origins:
+      # Instances with `typedesc` parameters stay in the producer; callers
+      # reach them through ordinary routines that instantiate them.
+      loadEvidence()
+      if evidence.hasTypeDescParameter(instance.declaration):
+        continue
       concrete_declarations[instance.symbol] = instance.declaration
       let position = instance.declaration.rawLineInfo
       generic_instances.add NativeExportSymbol(

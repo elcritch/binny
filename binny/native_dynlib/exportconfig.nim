@@ -33,11 +33,15 @@ type
     ## Generate a stand-in declaration module instead of importing ``module``.
     ## Implies ``subclassable``; consumers never compile the producer module.
     standIn*: bool
+    ## Added by Binny for a public descendant; skipped if nothing uses it.
+    inferred*: bool
 
   NativeOpaqueType* = object
     ## Exports a named type with private ABI-compatible storage, not its fields.
     name*: string
     source*: string ## Optional source-relative ownership selector, with ``*`` globs.
+    ## Added by Binny for a public descendant; skipped if nothing uses it.
+    inferred*: bool
 
   NativeDefaultImport* = object
     ## Allows a public constant or routine used in a default to be referenced

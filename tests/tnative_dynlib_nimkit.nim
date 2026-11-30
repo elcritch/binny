@@ -59,4 +59,15 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
   ] & flags & @[temporary / "consumer.nim"])
   let manifest = readFile(temporary / "consumer-cache/consumer.json")
   doAssert "application/" notin manifest, "the consumer compiled producer source"
+  block generic_opaque_type:
+    # Selecting a generic type itself names the specialization to declare.
+    let exports = temporary / "exports.json"
+    let original = readFile(exports)
+    writeFile(exports, original.replace("\"name\": \"FloatAnimation\"",
+      "\"name\": \"ValueAnimation\""))
+    let failed = execCmdEx(quoteShellCommand(@[compiler, "nimkit"] & flags &
+      @[temporary / "application/nimkit.nim"]))
+    doAssert failed.exitCode != 0 and
+      "opaque native type ValueAnimation is generic" in failed.output, failed.output
+    writeFile(exports, original)
   completed = true

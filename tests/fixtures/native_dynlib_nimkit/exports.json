@@ -27,6 +27,10 @@
     {
       "source": "markdownviews.nim",
       "name": "*"
+    },
+    {
+      "source": "animations.nim",
+      "name": "*"
     }
   ],
   "typeImports": [
@@ -58,6 +62,16 @@
       "name": "View",
       "source": "viewbase.nim",
       "standIn": true
+    }
+  ],
+  "opaqueTypes": [
+    {
+      "name": "Animation",
+      "source": "animations.nim"
+    },
+    {
+      "name": "FloatAnimation",
+      "source": "animations.nim"
     }
   ]
 }

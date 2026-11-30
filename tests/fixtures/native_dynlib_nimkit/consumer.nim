@@ -85,4 +85,20 @@ block named_set_field:
   view.xAccessibilityTraits.incl atHeader
   doAssert atHeader in view.xAccessibilityTraits
 
+block animations:
+  # PauseAnimation is an inferred opaque subclass of the opaque Animation.
+  let pause = newPauseAnimation(1.0)
+  let animation: Animation = pause
+  doAssert animation of PauseAnimation and isPause(animation)
+  doAssert not toOpaque(animation, PauseAnimation).isNil
+  start(animation)
+  doAssert isRunning(animation)
+  # A generic type is exported through its named specialization.
+  let faded: Animation = fadeTo(0.5)
+  doAssert faded of FloatAnimation and not isPause(faded)
+  # A routine with a typedesc parameter has no C entry point and stays in
+  # the library; routines that instantiate it are exported.
+  doAssert zeroAlpha() == 0
+  static: doAssert not declared(zeroOf)
+
 echo "nimkit consumer OK"

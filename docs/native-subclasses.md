@@ -57,7 +57,7 @@ through a type alias, become stand-ins themselves,
 so `Button(view)` and `ref object of Button` work without an entry. A
 descendant whose module also supplies other imported records becomes an
 opaque reference instead, because a replacement would hide those records.
-An explicit `opaqueTypes` or `typeImports` entry keeps its own treatment.
+Public descendants of an opaque type are inferred as opaque too. An explicit `opaqueTypes` or `typeImports` entry keeps its own treatment.
 Enums selected from the same module move into the replacement with their
 size and custom `$` strings. Other
 imports from that module would compile the producer source again, so Binny

@@ -324,12 +324,19 @@ recompiling their implementation in the consumer:
 ```
 
 Selected types keep their public names and hide their fields. For a producer
-hierarchy such as `Button = ref object of Widget`, list both `Button` and
-`Widget` under `opaqueTypes`. Consumers can then pass a button to an ordinary
-procedure taking a widget. Assigning the button to a widget variable keeps the
-same instance alive, including its derived fields. Its final release runs the
-producer's destructor. Intermediate classes can stay private. Select each concrete descendant that appears
-in a public signature as opaque as well.
+hierarchy such as `Button = ref object of Widget`, listing `Widget` under
+`opaqueTypes` is enough: its public, non-generic descendants become opaque
+too. Consumers can then pass a button to an ordinary procedure taking a
+widget. Assigning the button to a widget variable keeps the same instance
+alive, including its derived fields. Its final release runs the producer's
+destructor. Intermediate classes can stay private. A private descendant that
+appears in a public signature must be made public or selected explicitly.
+
+A generic type cannot be selected itself. Declare a named specialization, such
+as `FloatAnimation* = ValueAnimation[float32]`, and select that name. Generic
+routines whose instances take a `typedesc` parameter are not exported, because
+that parameter exists only at compile time; export an ordinary routine that
+instantiates them instead.
 
 For opaque values, generated hooks delegate copies and destruction to the
 producer. Private storage preserves scalar and managed-field calling conventions,
