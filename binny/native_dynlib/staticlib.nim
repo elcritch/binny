@@ -1999,6 +1999,9 @@ proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
       content.add "  result = newStmtList()\n"
       content.add "  for symbol in bindSym(" & name.nimStringLiteral & ", brForceOpen):\n"
       content.add "    let implementation = symbol.getImpl\n"
+      content.add "    if implementation.kind notin {nnkProcDef, nnkFuncDef, " &
+        "nnkMethodDef, nnkConverterDef, nnkIteratorDef}:\n"
+      content.add "      continue\n"
       content.add "    let position = implementation[0].lineInfoObj\n"
       let declarationFile = if routine.declarationFile.len > 0: routine.declarationFile else: source
       content.add "    if binnyOwnedBy(symbol, " & source.nimStringLiteral & ") and\n"
