@@ -2231,7 +2231,9 @@ proc importedTypeSymbols(
     if layout.kind == "ref" and layout.elementTypeSymbol in result:
       result[layout.typeSymbol] = true
 
-func objectPayload(symbol: string, layouts: Table[string, AbiTypeEntry]): string =
+func objectPayload(
+    symbol: string, layouts: Table[string, AbiTypeEntry], requireRef = false
+): string =
   var current = symbol
   var seen: seq[string]
   var dereferenced = false
@@ -2239,7 +2241,10 @@ func objectPayload(symbol: string, layouts: Table[string, AbiTypeEntry]): string
     seen.add current
     let layout = layouts[current]
     case layout.kind
-    of "object": return current
+    of "object":
+      if dereferenced or not requireRef:
+        return current
+      return ""
     of "ref":
       if dereferenced: return ""
       dereferenced = true
@@ -2741,6 +2746,14 @@ proc buildNativeApi(
       typ.elementTypeSymbol = selectedOpaqueTypes[typ.typeId]
       typ.typeId = typ.nifSymbol
   result.types = result.types.filterIt(it.opaque or it.typeId notin selectedOpaqueTypes)
+  # The compiler can represent a plain alias of a shared reference as a
+  # separate ref type. Its Nim declaration uses the existing reference type,
+  # so walking the compiler layout would materialize that payload again.
+  for typ in result.types:
+    if typ.kind == ntAlias and not typ.imported:
+      let payload = objectPayload(typ.typeId, layouts, requireRef = true)
+      if payload in sharedRefPayloads or payload in opaqueRefPayloads:
+        opaqueTypes[typ.typeId] = true
   # The standard library supplies these generic layouts. Their arguments
   # remain ABI dependencies, but their private storage declarations do not.
   for typ in importedGenericTypes.values:
@@ -2903,10 +2916,6 @@ proc buildNativeApi(
         collectReferencedType(
           typ.indexTypeSymbol, layouts, requiredTypes, skipInternalTypes, opaqueTypes
         )
-      if not typ.imported and typ.kind == ntAlias:
-        collectReferencedType(
-          typ.elementTypeSymbol, layouts, requiredTypes, skipInternalTypes, opaqueTypes
-        )
     # A stand-in spells its exported fields, even those no routine mentions.
     if typ.standIn:
       for part in typ.record:
@@ -2943,6 +2952,13 @@ proc buildNativeApi(
           collectReferencedType(
             argument, layouts, requiredTypes, skipInternalTypes, opaqueTypes
           )
+      elif typ.kind == ntAlias and not typ.imported and
+          (typ.typeId in requiredTypes or typ.nifSymbol in requiredTypes):
+        # Aliases may be reached through containers or other aliases. Their
+        # source target is required even when their compiler layout is opaque.
+        collectReferencedType(
+          typ.elementTypeSymbol, layouts, requiredTypes, skipInternalTypes, opaqueTypes
+        )
 
   var semanticTypeSymbols: Table[string, string]
   for typ in result.types:
