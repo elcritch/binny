@@ -44,6 +44,15 @@ proc importPath(path, fromFile: string): string =
   result = relativePath(path, fromFile.parentDir).replace('\\', '/')
   if not result.startsWith("."): result = "./" & result
 
+proc resolvedDirectory(path: string): string =
+  if dirExists(path):
+    result = expandFilename(path)
+  else:
+    let parent = path.parentDir
+    if parent.len == 0 or parent == path:
+      return path
+    result = resolvedDirectory(parent) / path.lastPathPart
+
 proc nativeDeclarations(
     nimcacheDir, sourceRoot, sourcePath: string, modules: seq[NativeBindingModule]
 ): seq[seq[string]] =
@@ -283,7 +292,10 @@ proc generateModuleHeaders*(
         let source = sourceRoot / file
         if not fileExists(source):
           raise newException(NativeArtifactError, "native client source does not exist: " & source)
-        content.add "\ninclude " & importPath(expandFilename(source), shard).escape & "\n"
+        let includePath = relativePath(
+          expandFilename(source), resolvedDirectory(shard.parentDir)
+        ).replace('\\', '/')
+        content.add "\ninclude " & includePath.escape & "\n"
       result.add (shard & ".nim", content)
       all.add "import " & importPath(shard, output) & "\nexport " & name & "\n"
       headers[owner].content.add "import " & importPath(shard, headers[owner].path) &
