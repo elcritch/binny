@@ -1,4 +1,4 @@
-import std/[algorithm, math, os, sequtils, strutils, tables]
+import std/[algorithm, math, os, sequtils, sets, strutils, tables]
 import ./nif/[bif, nifcoreparse, nifqueries]
 import exportconfig
 import genericexports
@@ -79,6 +79,10 @@ type
 
 proc fail(message: string) {.noinline, noreturn.} =
   raise newException(NativeBifError, message)
+
+func standInModulePlaceholder*(source: string): string =
+  ## Marks an import that the binding writer replaces with a generated stand-in.
+  standInModulePrefix & source
 
 func symbolBase(symbol: string): string =
   let dot = symbol.find('.')
@@ -221,7 +225,22 @@ proc bifEnum(node: Cursor): seq[NativeEnumValue] =
         )
         inc nextOrdinal
     of TagLit:
-      if children.tagName == "sd" and not children.findChildTag("enumfield").cursorIsNil:
+      if children.tagName == "efld":
+        # Source form of `name = value`, `name = "display"` or both.
+        var value = NativeEnumValue(ordinal: nextOrdinal)
+        let name = children.findChildKind(Symbol)
+        if not name.cursorIsNil:
+          value.name = symbolBase(name.symName)
+          value.nifSymbol = name.symName
+          let ordinal = children.findDescendantTag("intlit")
+          if not ordinal.cursorIsNil and not ordinal.findChildKind(IntLit).cursorIsNil:
+            value.ordinal = ordinal.findChildKind(IntLit).intVal
+          let display = children.findDescendantTag("strlit")
+          if not display.cursorIsNil and not display.findChildKind(StrLit).cursorIsNil:
+            value.display = display.findChildKind(StrLit).strVal
+          result.add value
+          nextOrdinal = value.ordinal + 1
+      elif children.tagName == "sd" and not children.findChildTag("enumfield").cursorIsNil:
         var value = NativeEnumValue(ordinal: -1)
         var fields = children.childCursor()
         var sawMarker = false
@@ -235,6 +254,9 @@ proc bifEnum(node: Cursor): seq[NativeEnumValue] =
           of TagLit:
             if fields.tagName == "enumfield":
               sawMarker = true
+            elif fields.tagName == "strlit" and sawMarker:
+              let display = fields.findChildKind(StrLit)
+              if not display.cursorIsNil: value.display = display.strVal
           of IntLit:
             if sawMarker:
               if integerIndex == 1:
@@ -1254,6 +1276,8 @@ proc readDefaultExpr(
     var literal: string
     case parts.kind
     of IntLit:
+      if typeOrdinal(typeSymbol) == ord(tyBool):
+        return NativeDefault(kind: ndLiteral, value: $(parts.intVal != 0))
       if typeOrdinal(typeSymbol) == ord(tyEnum):
         for member in layouts.getOrDefault(typeSymbol).enumValues:
           if member.ordinal == parts.intVal:
@@ -2045,6 +2069,7 @@ proc applyTypeImport(
   typ.importModule = typeImport.module
   typ.imported = true
   typ.sharedRootRef = typeImport.subclassable
+  typ.standIn = typeImport.standIn
   typ.exported = typeImport.exported
 
   var equivalents: Table[string, bool]
@@ -2107,19 +2132,28 @@ proc applyTypeImports(
 
   for typeImport in typeImports:
     let selector = includeProc(typeImport.name, typeImport.source)
+    var typeImport = typeImport
     let abiIndex = matchingType(api.types, selector)
     if abiIndex >= 0:
+      let source = moduleSources.getOrDefault(symbolModule(api.types[abiIndex].nifSymbol))
+      if typeImport.standIn:
+        typeImport.module = standInModulePlaceholder(source)
       api.types[abiIndex].applyTypeImport(typeImport, layouts)
+      api.types[abiIndex].declaringSource = source
       continue
     # A projected declaration may use a public type with no emitted C layout.
     # Import the original Nim declaration even when no native routine uses it.
     let sourceIndex = if typeImport.subclassable: -1 else: matchingType(unmaterializedTypes, selector)
+    # An inferred descendant that nothing compiled has no layout to share.
+    if sourceIndex < 0 and typeImport.inferred:
+      continue
     if sourceIndex < 0:
       fail("native type import " & typeImport.name &
         " was not found in the generated native ABI")
     var typ = unmaterializedTypes[sourceIndex]
     unmaterializedTypes.delete sourceIndex
     typ.applyTypeImport(typeImport, layouts)
+    typ.declaringSource = moduleSources.getOrDefault(symbolModule(typ.nifSymbol))
     api.types.add typ
 
 proc configuredGenericImports(
@@ -2226,6 +2260,7 @@ proc buildNativeApi(
     sourceDescription: BifNativeDescription,
     typeImports: openArray[NativeTypeImport],
     opaqueExports: openArray[NativeOpaqueExport],
+    unusedInferredTypes: HashSet[string],
     sourceRoot: string,
     defaultImports: openArray[NativeDefaultImport],
     projections: openArray[PublicNativeProjection],
@@ -2382,6 +2417,22 @@ proc buildNativeApi(
   result.applyTypeImports(
     ordinary_imports, layouts, description.modules, nimcacheDir, sourceRoot, unmaterializedTypes
   )
+  # Name each stand-in's base by its imported declaration, even when the
+  # source inherits through an alias with its own compiler type ID.
+  var importedPayloads: Table[string, string]
+  for typ in result.types:
+    if typ.imported:
+      let payload = objectPayload(typ.typeId, layouts)
+      if payload.len > 0: importedPayloads[payload] = typ.typeId
+  for typ in result.types.mitems:
+    if typ.standIn and typ.baseTypeSymbol in layouts:
+      let payload = objectPayload(typ.baseTypeSymbol, layouts)
+      if payload in importedPayloads:
+        typ.baseTypeSymbol = importedPayloads[payload]
+      var base = layouts[typ.baseTypeSymbol]
+      if base.kind == "ref" and base.elementTypeSymbol in layouts:
+        base = layouts[base.elementTypeSymbol]
+      typ.baseSemanticSymbol = base.semanticTypeSymbol
   var opaqueTypes = importedTypeSymbols(result, layouts)
   var selectedOpaqueTypes: Table[string, string]
   var hiddenOpaqueDependencies: Table[string, bool]
@@ -2642,7 +2693,7 @@ proc buildNativeApi(
         if symbol != typ.typeId and symbol notin typ.equivalentTypeSymbols:
           typ.equivalentTypeSymbols.add symbol
       found = true
-    if not found:
+    if not found and not opaque.inferred:
       fail("opaque type is absent from native ABI: " & opaque.typeName)
   var sharedRefPayloads: Table[string, tuple[symbol, module: string]]
   for shared in result.types:
@@ -2661,7 +2712,9 @@ proc buildNativeApi(
       for ancestor in objectAncestors(payload, layouts):
         if ancestor in opaqueRefPayloads: break
         let base = sharedRefPayloads.getOrDefault(ancestor)
-        if base.symbol.len > 0 and symbolModule(base.symbol) == symbolModule(typ.nifSymbol):
+        # A stand-in's module is replaced, so a sibling cannot reuse its import.
+        if base.symbol.len > 0 and symbolModule(base.symbol) == symbolModule(typ.nifSymbol) and
+            not base.module.startsWith(standInModulePrefix):
           typ.applyTypeImport(importType(typ.name, base.module), layouts)
           inferred = true
           break
@@ -2737,6 +2790,16 @@ proc buildNativeApi(
     if not item.mayRaise:
       defaults.routines[item.nifSymbol] = true
 
+  # Stand-in field defaults are typed expressions like parameter defaults.
+  for typ in result.types.mitems:
+    if not typ.standIn: continue
+    let declaration = findSemanticDeclaration(modules, typ.nifSymbol)
+    if declaration.cursorIsNil: continue
+    for field in declaration.ownFields:
+      if field.exported and not field.default.tagIs("empty"):
+        typ.standInDefaultExprs.add (field.name,
+          readDefaultExpr(field.default, defaults, layouts))
+
   for item in description.procs:
     let nifSymbol = item.nifSymbol
     let declaration = findSemanticDeclaration(modules, nifSymbol)
@@ -2777,13 +2840,58 @@ proc buildNativeApi(
 
   var skipInternalTypes: Table[string, bool]
 
+  # A stand-in pads its private fields and `case` sections, like an opaque
+  # payload. Types only that storage uses, such as a private subclass in a
+  # private table, stay in the producer. Stand-ins, shared roots and imported
+  # declarations keep their own treatment, so the walk stops at them.
+  var declaredTypes: Table[string, bool]
+  for typ in result.types:
+    if typ.standIn or typ.sharedRootRef or
+        typ.imported and typ.kind != ntImportedGeneric:
+      for symbol in [typ.typeId, typ.nifSymbol, objectPayload(typ.typeId, layouts)]:
+        if symbol.len > 0:
+          declaredTypes[symbol] = true
+      for symbol in typ.equivalentTypeSymbols:
+        declaredTypes[symbol] = true
+  var paddedTypes: Table[string, bool]
+  for typ in result.types:
+    if not typ.standIn:
+      continue
+    for part in typ.record:
+      case part.kind
+      of nrField:
+        if not part.field.exported:
+          collectReferencedType(
+            part.field.typeSymbol, layouts, paddedTypes, skipInternalTypes, declaredTypes
+          )
+      of nrCase:
+        collectReferencedRecordDependencies(
+          @[part], layouts, paddedTypes, skipInternalTypes, declaredTypes
+        )
+  var previousPaddedCount = -1
+  while previousPaddedCount != paddedTypes.len:
+    previousPaddedCount = paddedTypes.len
+    for typ in result.types:
+      if typ.kind == ntImportedGeneric and typ.typeId in paddedTypes:
+        for argument in typ.genericArguments:
+          collectReferencedType(
+            argument, layouts, paddedTypes, skipInternalTypes, declaredTypes
+          )
+  for symbol in paddedTypes.keys:
+    if symbol notin declaredTypes:
+      hiddenOpaqueDependencies[symbol] = true
+
   var requiredTypes: Table[string, bool]
   for typ in result.types:
     let moduleIdentity = symbolModule(typ.nifSymbol)
     let isSignatureType =
       typ.nifSymbol in signatureTypeSymbols or typ.typeId in signatureTypeSymbols
+    # A generic instance belongs to whichever module realized it, often in a
+    # private proc. It is required only where a signature or mirrored field uses it.
     let isMaterializedSemanticType =
-      typ.kind != ntAlias and moduleIdentity in applicationModules and
+      typ.kind notin {ntAlias, ntImportedGeneric} and
+      moduleIdentity in applicationModules and
+      typ.nifSymbol notin unusedInferredTypes and
       (typ.opaque or typ.typeId notin hiddenOpaqueDependencies)
     if typ.opaqueRef or typ.sharedRootRef or isSignatureType or isMaterializedSemanticType:
       if moduleIdentity.len > 0 and moduleIdentity in skipSystemModuleTypeSymbols:
@@ -2799,6 +2907,13 @@ proc buildNativeApi(
         collectReferencedType(
           typ.elementTypeSymbol, layouts, requiredTypes, skipInternalTypes, opaqueTypes
         )
+    # A stand-in spells its exported fields, even those no routine mentions.
+    if typ.standIn:
+      for part in typ.record:
+        if part.kind == nrField and part.field.exported:
+          collectReferencedType(
+            part.field.typeSymbol, layouts, requiredTypes, skipInternalTypes, opaqueTypes
+          )
 
   for procInfo in result.procs:
     collectReferencedType(
@@ -2906,15 +3021,21 @@ proc buildNativeApi(
       # A private intermediate reachable only through opaque refs is never
       # emitted, so only check types retained for the consumer.
       let payload = objectPayload(typ.typeId, layouts)
+      # Name an anonymous payload by its source declaration, not the
+      # generated `NativeAbi` name.
+      var name = typ.name
+      if name.startsWith("NativeAbi") and payload in layouts and
+          layouts[payload].semanticTypeSymbol.len > 0:
+        name = symbolBase(layouts[payload].semanticTypeSymbol).split(':')[0]
       for ancestor in objectAncestors(payload, layouts):
         if ancestor in opaqueRefPayloads:
           fail(
-            "concrete type " & typ.name & " inherits from opaque " &
+            "concrete type " & name & " inherits from opaque " &
             symbolBase(opaqueRefPayloads[ancestor]) &
             ". Select the derived reference in opaqueTypes."
           )
         if ancestor in sharedRefPayloads:
-          fail("concrete type " & typ.name & " inherits from shared " &
+          fail("concrete type " & name & " inherits from shared " &
             symbolBase(sharedRefPayloads[ancestor].symbol) &
             ". Select its original declaration in typeImports or its reference in opaqueTypes.")
   # Anonymous ref objects need the compiler's ``tyRef`` symbol mapped to
@@ -2980,13 +3101,15 @@ proc readBifNativeBindings*(
   let selectedTypes = compiledOpaqueExports(
     nimcacheDir, sourceRoot, sourcePath, exportConfig, includeShared = true
   )
+  let inferred = exportConfig.inferNativeTypes(nimcacheDir, sourceRoot, sourcePath)
   result.projections = selectedPublicNativeDeclarations(nimcacheDir, sourceRoot, sourcePath, exportConfig)
   result.api = buildNativeApi(
     nimcacheDir,
     bifPath,
     description,
-    exportConfig.typeImports,
+    inferred.config.typeImports,
     selectedTypes.filterIt(not it.subclassable),
+    inferred.unused,
     sourceRoot,
     exportConfig.defaultImports,
     result.projections,
@@ -3000,8 +3123,11 @@ proc readBifNativeBindings*(
       if typ.nifSymbol == shared.nifSymbol and typ.imported:
         typ.sharedRootRef = true
         typ.sharedHookPrefix = shared.hookPrefix
+        typ.standIn = shared.standIn
+        typ.standInFields = shared.fieldNames
+        typ.standInDefaults = shared.fieldDefaults
         matched = true
-    if not matched:
+    if not matched and not shared.inferred:
       fail("subclassable native type was not imported: " & shared.typeName)
   if result.api.procs.anyIt(it.mayRaise):
     result.api.exceptionBridgeSymbol = nativeExceptionBridgeSymbol(nimcacheDir)

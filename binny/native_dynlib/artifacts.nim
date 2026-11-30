@@ -12,8 +12,8 @@ type
     value: string
     position: int
 
-  DefaultRenderContext = object
-    imports: seq[string]
+  DefaultRenderContext* = object
+    imports*: seq[string]
     routines: seq[string]
     eligibleRoutines: Table[string, NativeProc]
 
@@ -48,7 +48,7 @@ func nimIdentifier*(value: string): string =
   else:
     "`" & value.replace("`", "") & "`"
 
-func builtinTypeId(symbol: string): string =
+func builtinTypeId*(symbol: string): string =
   if not symbol.startsWith("`t"):
     return
   let dot = symbol.find('.')
@@ -80,7 +80,7 @@ func isBuiltinType(typ: NativeType): bool =
   (typ.kind != ntAlias and builtinTypeId(typ.typeId).len > 0) or
     (typ.kind == ntRange and typ.name in ["Natural", "Positive"])
 
-func simpleBuiltinType(symbol: string): string =
+func simpleBuiltinType*(symbol: string): string =
   case symbol
   of "bool", "char", "string", "cstring", "pointer", "int", "int8", "int16", "int32",
       "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float", "float32",
@@ -97,7 +97,7 @@ proc rangeExpression(typ: NativeType, base: string): string =
     raise newException(NativeArtifactError, "native ABI range has no resolved bounds: " & typ.name)
   "range[" & base & "(" & typ.rangeLow & ").." & base & "(" & typ.rangeHigh & ")]"
 
-func knownTypeExpression(symbol: string, names: Table[string, string]): string =
+func knownTypeExpression*(symbol: string, names: Table[string, string]): string =
   if symbol.len == 0:
     return
   if symbol in names:
@@ -186,15 +186,24 @@ proc arrayIndexExpression(
 
 proc nimType(symbol: string, names: Table[string, string]): string
 
-proc importAliases(api: NativeApi): Table[string, string] =
+func enumValueExpression*(value: NativeEnumValue): string =
+  ## The ordinal, with the member's custom `$` string when it has one.
+  if value.display.len > 0: "(" & $value.ordinal & ", " & value.display.escape & ")"
+  else: $value.ordinal
+
+func importModuleName*(module: string): string =
+  ## The module name of an import path, including a quoted absolute path.
+  module.strip(chars = {'"'}).rsplit('/', 1)[^1]
+
+proc importAliases*(api: NativeApi): Table[string, string] =
   var modules: seq[string]
   var counts: Table[string, int]
   for typ in api.types:
     if typ.importModule.len > 0 and typ.importModule notin modules:
       modules.add typ.importModule
-      counts.mgetOrPut(typ.importModule.rsplit('/', 1)[^1], 0).inc
+      counts.mgetOrPut(typ.importModule.importModuleName, 0).inc
   for index, module in modules:
-    let name = module.rsplit('/', 1)[^1]
+    let name = module.importModuleName
     result[module] = if counts[name] > 1: "binnyImport" & $index else: nimIdentifier(name)
 
 proc typeNames*(api: NativeApi, qualifyImports = false): Table[string, string] =
@@ -529,6 +538,8 @@ proc generateTypes(api: NativeApi, names: Table[string, string],
       pragmas.add "packed"
     if typ.union:
       pragmas.add "union"
+    if typ.kind == ntEnum and typ.size in [1'i64, 2, 4, 8]:
+      pragmas.add "size: " & $typ.size
     if pragmas.len > 0:
       result.add " {." & pragmas.join(", ") & ".}"
     result.add " = "
@@ -590,7 +601,7 @@ proc generateTypes(api: NativeApi, names: Table[string, string],
     of ntEnum:
       result.add "enum\n"
       for value in typ.enumValues:
-        result.add "    " & nimIdentifier(value.name) & " = " & $value.ordinal & "\n"
+        result.add "    " & nimIdentifier(value.name) & " = " & value.enumValueExpression & "\n"
       result.add "\n"
       continue
     if typ.baseTypeSymbol.len > 0:
@@ -862,7 +873,7 @@ proc explicitNilOverloads(
     if occurrences[key] == 1 and key notin original and singleNilKey notin original:
       result.mgetOrPut(routine, @[]).add indices
 
-proc renderDefault(
+proc renderDefault*(
     expr: NativeDefault, names: Table[string, string], context: var DefaultRenderContext
 ): string =
   if expr.isNil:
@@ -902,7 +913,7 @@ proc bindingImports*(api: NativeApi): seq[string] =
       continue
     if typ.importModule notin imports:
       imports.add typ.importModule
-      let module_name = nimIdentifier(typ.importModule.rsplit('/', 1)[^1])
+      let module_name = nimIdentifier(typ.importModule.importModuleName)
       result.add typ.importModule &
         (if aliases[typ.importModule] != module_name: " as " & aliases[typ.importModule] else: "")
 

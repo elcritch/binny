@@ -1,0 +1,12 @@
+{
+  "excludeProcs": [
+    {
+      "source": "producer*.nim",
+      "name": "ignored*"
+    }
+  ],
+  "typeImports": [
+    {"name": "Widget", "source": "widgets.nim", "standIn": true}
+  ],
+  "requireMatches": true
+}

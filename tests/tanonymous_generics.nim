@@ -199,5 +199,21 @@ proc checkPublicRefs(node: PublicNode) {.used.} =
         consumer,
       ]
     )
+
+    block aliased_typedesc:
+      let source = temporary / "typedesc_alias.nim"
+      let cache = temporary / "typedesc-cache"
+      writeFile(source, """
+type Kind*[T] = typedesc[T]
+
+proc lookup*[T](kind: Kind[T], value: T): int = int(value)
+proc ordinary*(): int = lookup(int, 42)
+""")
+      # Export discovery runs on the initial compiler pass, before C rooting.
+      discard run(@[compiler, "c", "--genBif:on", "--app:staticlib",
+        "--nimcache:" & cache, "--out:" & (cache / "typedesc-backend"), source])
+      let routines = publicRoutineSymbols(cache, temporary, mainSource = source)
+      doAssert routines.len == 1
+      doAssert routines[0].nifSymbol.startsWith("ordinary.")
   else:
     echo "Skipping anonymous generic BIF test: current Nim lacks --genBif/nifler"

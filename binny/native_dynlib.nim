@@ -2,8 +2,8 @@
 ##
 ## The required NIF/BIF reader support is vendored in ``native_dynlib/nif``.
 
-import std/[os, syncio]
-import native_dynlib/[artifacts, bifreader, exportconfig, moduleheaders]
+import std/[os, sequtils, syncio]
+import native_dynlib/[artifacts, bifreader, exportconfig, moduleheaders, standins]
 
 export exportconfig
 
@@ -60,6 +60,9 @@ proc generateNativeBindings*(config: NativeBindingsConfig): string =
     config.nimcacheDir, config.sourceRoot, config.sourcePath, config.libraryName,
     config.exportConfig,
   )
+  if api.types.anyIt(it.standIn):
+    raise newException(NativeArtifactError,
+      "stand-in declarations are written beside the bindings; use writeNativeBindings")
   result = generateNativeModule(api, libraryNameStrdefine = config.libraryNameStrdefine)
   if config.exportConfig.bindingModules.len == 0:
     for projection in projections:
@@ -87,13 +90,16 @@ proc generateNativeBindings*(config: NativeBindingsConfig): string =
 proc writeNativeBindings*(config: NativeBindingsConfig, outputPath: string): bool =
   ## Writes a generated binding module and returns ``true`` when it changed.
   var files: seq[BindingFile]
-  let (api, projections) = readBifNativeBindings(config.nimcacheDir, config.sourceRoot, config.sourcePath,
+  var (api, projections) = readBifNativeBindings(config.nimcacheDir, config.sourceRoot, config.sourcePath,
     config.libraryName, config.exportConfig)
+  for file in generateStandIns(api, outputPath, config.libraryName,
+      config.libraryNameStrdefine):
+    files.add file
   if config.exportConfig.bindingModules.len == 0 and projections.len == 0:
     files.add (outputPath, generateNativeModule(api,
       libraryNameStrdefine = config.libraryNameStrdefine))
   else:
-    files = generateModuleHeaders(api, config.nimcacheDir, config.sourceRoot, outputPath,
+    files.add generateModuleHeaders(api, config.nimcacheDir, config.sourceRoot, outputPath,
       config.exportConfig.bindingModules, config.libraryNameStrdefine,
       sourcePath = config.sourcePath, projections = projections)
   for (path, content) in files:

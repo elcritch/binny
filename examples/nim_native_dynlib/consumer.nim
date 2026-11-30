@@ -69,3 +69,7 @@ doAssert renderer.name == "consumer"
 doAssert renderer.size.x == 4
 doAssert renderer.size.y == 6
 doAssert describe(renderer) == "consumer:updated"
+
+
+when defined(binnyExampleWidgets):
+  include consumer_widgets

@@ -4,7 +4,7 @@
 ## C artifacts, keeps the selected routines live across whole-program dead-code
 ## elimination, and promotes their Mach-O or ELF symbols after archiving.
 
-import std/[algorithm, cmdline, json, options, os, osproc, sets, streams, strutils, tables, tempfiles]
+import std/[algorithm, cmdline, json, options, os, osproc, sequtils, sets, streams, strutils, tables, tempfiles]
 import nif/[bif, nifcore, nifcoreparse, nifqueries]
 import cachepaths
 import exportconfig
@@ -55,6 +55,15 @@ type
     sourcePath*, typeName*, nifSymbol*, hookPrefix*: string
     rootRef*, finalRef*: bool
     subclassable*: bool
+    ## Consumers receive a generated stand-in declaration, not the source module.
+    standIn*: bool
+    inferred*: bool ## Selected by Binny for a public descendant.
+    ## Exported fields declared by the type itself, in declaration order.
+    fieldNames*: seq[string]
+    ## Own fields with a default value. The value is
+    ## ``standInDefaultCandidate`` for an exported top-level field, whose
+    ## expression the stand-in may reproduce, and "" otherwise.
+    fieldDefaults*: seq[tuple[name, value: string]]
 
   CDefinition = object
     nifSymbol: string
@@ -91,6 +100,8 @@ const
 
 proc fail(message: string) {.noreturn.} =
   raise newException(NativeStaticLibError, message)
+
+const standInDefaultCandidate* = "exported"
 
 func semanticModule(symbol: string): string =
   let separator = symbol.rfind('.')
@@ -488,20 +499,311 @@ proc sharedRootConfig*(config: NativeExportConfig): NativeExportConfig =
     if item.subclassable:
       result.opaqueTypes.add opaqueType(item.name, item.source)
 
+proc refObjectBody(declaration: Cursor): Cursor =
+  ## The ``object`` body of a ``ref object`` source declaration, or nil.
+  let source = declaration.findChildTag("type0")
+  if source.cursorIsNil: return
+  let refType = source.findChildTag("refty")
+  if refType.cursorIsNil: return
+  result = refType.findChildTag("objectty")
+
+proc refObjectBase(declaration: Cursor): string =
+  ## The symbol a ``ref object of Base`` declaration inherits, or "".
+  let body = declaration.refObjectBody
+  if body.cursorIsNil: return
+  let inherit = body.findChildTag("ofinherit")
+  if inherit.cursorIsNil: return
+  let base = inherit.findChildKind(Symbol)
+  if not base.cursorIsNil:
+    result = base.symName
+
+proc fieldNameNode(node: Cursor): tuple[name: string, exported: bool] =
+  ## Reads ``name``, ``name*`` or either with pragmas from a field definition.
+  var target = node
+  if target.tagIs("pragmax") or target.tagIs("pragmaexpr"):
+    var child = target.childCursor()
+    while child.hasMore and child.kind != TagLit:
+      child.skip
+    if not child.hasMore: return
+    target = child
+  if target.tagIs("ident"):
+    let ident = target.findChildKind(Ident)
+    if not ident.cursorIsNil: result.name = ident.strVal
+  elif target.tagIs("postfix"):
+    result.exported = true
+    var child = target.childCursor()
+    while child.hasMore:
+      if child.tagIs("ident"):
+        let ident = child.findChildKind(Ident)
+        if not ident.cursorIsNil and ident.strVal != "*":
+          result.name = ident.strVal
+      child.skip
+
+iterator ownFields*(declaration: Cursor): tuple[name: string, exported: bool, default: Cursor] =
+  ## Top-level fields of a ``ref object`` declaration with their default node.
+  ## Fields in ``case`` and ``when`` sections are not visited.
+  let body = declaration.refObjectBody
+  if not body.cursorIsNil:
+    let records = body.findChildTag("reclist")
+    if not records.cursorIsNil:
+      var definition = records.childCursor()
+      while definition.hasMore:
+        if definition.tagIs("identdefs"):
+          var parts: seq[Cursor]
+          var child = definition.childCursor()
+          while child.hasMore:
+            parts.add child
+            child.skip
+          # (identdefs . . names... type default)
+          if parts.len >= 4:
+            for index in 2 ..< parts.len - 2:
+              let field = fieldNameNode(parts[index])
+              if field.name.len > 0:
+                yield (field.name, field.exported, parts[^1])
+        definition.skip
+
+proc exportedFieldNames(declaration: Cursor): seq[string] =
+  ## Exported top-level fields of a ``ref object`` declaration.
+  for field in declaration.ownFields:
+    if field.exported and field.name.allIt(it in IdentChars):
+      result.add field.name
+
+proc collectDefaults(node: Cursor, conditional: bool,
+    result: var seq[tuple[name, value: string]]) =
+  ## Records field defaults. Fields in an active ``when`` branch or a ``case``
+  ## section are padding in a stand-in, so their defaults are unreproducible.
+  if node.kind != TagLit: return
+  case node.tagName
+  of "identdefs":
+    var parts: seq[Cursor]
+    var child = node.childCursor()
+    while child.hasMore:
+      parts.add child
+      child.skip
+    if parts.len >= 4 and not parts[^1].tagIs("empty"):
+      for index in 2 ..< parts.len - 2:
+        let field = fieldNameNode(parts[index])
+        if field.name.len > 0:
+          # The binding reader parses reproducible candidates' expressions.
+          result.add (field.name,
+            if field.exported and not conditional: standInDefaultCandidate else: "")
+  of "recwhen":
+    # Conditions arrive folded to `true` or `false`; only one branch exists
+    # in the layout. An unfolded condition keeps every remaining branch.
+    var branch = node.childCursor()
+    while branch.hasMore:
+      if branch.tagIs("elif"):
+        var condition: Cursor
+        var records: Cursor
+        var child = branch.childCursor()
+        var index = 0
+        while child.hasMore:
+          if index == 2: condition = child
+          if child.tagIs("reclist"): records = child
+          inc index
+          child.skip
+        let decided = not condition.cursorIsNil and condition.kind == Symbol and
+          condition.symName.semanticName in ["true", "false"]
+        let active = not decided or condition.symName.semanticName == "true"
+        if active and not records.cursorIsNil:
+          collectDefaults(records, true, result)
+        if decided and active: return
+      elif branch.tagIs("else"):
+        let records = branch.findChildTag("reclist")
+        if not records.cursorIsNil:
+          collectDefaults(records, true, result)
+      branch.skip
+  of "reclist", "reccase", "of", "else", "elif":
+    let nested = conditional or node.tagName != "reclist"
+    var child = node.childCursor()
+    while child.hasMore:
+      collectDefaults(child, nested, result)
+      child.skip
+  else:
+    discard
+
+proc fieldDefaults(declaration: Cursor): seq[tuple[name, value: string]] =
+  let body = declaration.refObjectBody
+  if body.cursorIsNil: return
+  let records = body.findChildTag("reclist")
+  if not records.cursorIsNil:
+    collectDefaults(records, false, result)
+
+proc aliasTarget(declaration: Cursor): string =
+  ## The type a plain ``Alias = Target`` declaration names, or "".
+  let source = declaration.findChildTag("type0")
+  if source.cursorIsNil: return
+  let body = source.findChildTag("ht")
+  if body.cursorIsNil: return
+  # (ht <compiler type id> <declared symbol>)
+  let target = body.findLastChildKind(Symbol)
+  if not target.cursorIsNil: result = target.symName
+
+proc resolveAlias(symbol: string, aliases: Table[string, string]): string =
+  var seen: HashSet[string]
+  result = symbol
+  while result in aliases and result notin seen:
+    seen.incl result
+    result = aliases[result]
+
+proc collectTypeUses(node: Cursor, typeOwners: Table[string, string],
+    used: var HashSet[string], pending: var seq[string]) =
+  case node.kind
+  of Symbol, SymbolDef:
+    let owner = typeOwners.getOrDefault(node.symName)
+    if owner.len > 0 and owner notin used:
+      used.incl owner
+      pending.add owner
+  of TagLit:
+    var child = node.childCursor()
+    while child.hasMore:
+      collectTypeUses(child, typeOwners, used, pending)
+      child.skip
+  else:
+    discard
+
+proc usedSourceTypes(modules: var seq[BifModule], declarations: Table[string, Cursor],
+    typeOwners: Table[string, string], configured: HashSet[string]): HashSet[string] =
+  ## Follow references from producer code and explicitly selected types. The
+  ## interface lists and standalone type declarations include unused classes.
+  result = configured
+  var pending = toSeq(configured.items)
+  for module in modules.mitems:
+    var root = module.buf.beginRead()
+    var node = root.childCursor()
+    var inImplementation = false
+    while node.hasMore:
+      if node.tagIs("implementation"):
+        inImplementation = true
+      elif inImplementation and not node.tagIs("type"):
+        collectTypeUses(node, typeOwners, result, pending)
+      node.skip
+    root.endRead()
+  while pending.len > 0:
+    let symbol = pending.pop()
+    if symbol in declarations:
+      collectTypeUses(declarations[symbol], typeOwners, result, pending)
+
+proc inferNativeTypes*(
+    config: NativeExportConfig, nimcacheDir, sourceRoot, mainSource: string
+): tuple[config: NativeExportConfig, unused: HashSet[string]] =
+  ## Adds public producer descendants of stand-in and opaque bases. A
+  ## descendant of a stand-in becomes a stand-in unless its module also
+  ## supplies other imported records, which a replacement module would hide;
+  ## it is then an opaque reference, like a descendant of an opaque type.
+  ## Explicit type imports and opaque types keep their configured treatment.
+  result.config = config
+  if not config.typeImports.anyIt(it.standIn) and config.opaqueTypes.len == 0: return
+  let active = activeSemanticModules(nimcacheDir, mainSource)
+  let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
+  type Candidate = tuple[symbol, name, base, source, module: string, privateBase: bool]
+  var candidates: seq[Candidate]
+  var standIns, opaques, configured, retainedModules: HashSet[string]
+  var aliases, privateBases, typeOwners: Table[string, string]
+  var declarations: Table[string, Cursor]
+  var modules: seq[BifModule]
+  for path in semanticBifPaths(nimcacheDir):
+    let identity = bifModuleSuffix(path)
+    if active.len > 0 and identity notin active:
+      continue
+    var module = bif.load(path)
+    let source = module.readModuleSource().normalizedAbsolutePath
+    let sourcePaths = sourceSelectorPaths(source, sourceRoot, compilerPaths)
+    for symbol, visibility, declaration in module.declarations:
+      if semanticModule(symbol) != identity or
+          declaration.findChildTag("type").cursorIsNil:
+        continue
+      let target = declaration.aliasTarget
+      if target.len > 0:
+        aliases[symbol] = target
+      declarations[symbol] = declaration
+      typeOwners[symbol] = symbol
+      let typeId = declaration.declarationTypeSymbol
+      if typeId.len > 0:
+        discard typeOwners.mgetOrPut(typeId, symbol)
+      let base = declaration.refObjectBase
+      if visibility != ivExported:
+        if base.len > 0:
+          privateBases[symbol] = base
+        continue
+      let name = symbol.semanticName
+      let sourceType = declaration.findChildTag("type0")
+      for item in config.typeImports:
+        if includeProc(item.name, item.source).matchesNativeSourcePaths(sourcePaths, name):
+          configured.incl symbol
+          if item.standIn:
+            standIns.incl symbol
+          elif sourceType.cursorIsNil or sourceType.findChildTag("enumty").cursorIsNil:
+            retainedModules.incl identity
+      for item in config.opaqueTypes:
+        if includeProc(item.name, item.source).matchesNativeSourcePaths(sourcePaths, name):
+          configured.incl symbol
+          opaques.incl symbol
+      if not sourceType.cursorIsNil and
+          not sourceType.findChildTag("genericparams").cursorIsNil:
+        continue
+      if base.len > 0:
+        candidates.add (symbol, name, base, sourcePaths[0], identity, false)
+    modules.add move module
+  if candidates.len == 0: return
+  # Canonicalize both configured roots and the names used in inheritance.
+  for symbol in toSeq(opaques.items):
+    opaques.incl resolveAlias(symbol, aliases)
+  for symbol in toSeq(configured.items):
+    configured.incl resolveAlias(symbol, aliases)
+  let used = usedSourceTypes(modules, declarations, typeOwners, configured)
+  for candidate in candidates.mitems:
+    candidate.base = resolveAlias(candidate.base, aliases)
+    while candidate.base in privateBases and candidate.base notin opaques:
+      candidate.privateBase = true
+      candidate.base = resolveAlias(privateBases[candidate.base], aliases)
+  var changed = true
+  while changed:
+    changed = false
+    for candidate in candidates:
+      if candidate.symbol in configured or
+          (candidate.base notin standIns and candidate.base notin opaques):
+        continue
+      configured.incl candidate.symbol
+      if candidate.base in opaques or candidate.privateBase or candidate.module in retainedModules:
+        opaques.incl candidate.symbol
+        if candidate.symbol in used:
+          var opaque = opaqueType(candidate.name, candidate.source)
+          opaque.inferred = true
+          result.config.opaqueTypes.add opaque
+      else:
+        standIns.incl candidate.symbol
+        if candidate.symbol in used:
+          var standIn = importType(candidate.name, "", source = candidate.source, standIn = true)
+          standIn.inferred = true
+          result.config.typeImports.add standIn
+      if candidate.symbol notin used:
+        result.unused.incl candidate.symbol
+      changed = true
+
+proc withInferredStandIns*(
+    config: NativeExportConfig, nimcacheDir, sourceRoot, mainSource: string
+): NativeExportConfig =
+  config.inferNativeTypes(nimcacheDir, sourceRoot, mainSource).config
+
 proc nativeOpaqueExports*(
     nimcacheDir, sourceRoot, mainSource: string, config: NativeExportConfig,
     includeShared = false
 ): seq[NativeOpaqueExport] =
-  var selectors: seq[tuple[item: NativeOpaqueType, shared: bool]]
+  let config = config.withInferredStandIns(nimcacheDir, sourceRoot, mainSource)
+  var selectors: seq[tuple[item: NativeOpaqueType, shared, standIn: bool]]
   for item in config.opaqueTypes:
-    selectors.add (item, false)
+    selectors.add (item, false, false)
   if includeShared:
-    for item in config.sharedRootConfig.opaqueTypes:
-      selectors.add (item, true)
+    for item in config.typeImports:
+      if item.subclassable:
+        var selector = opaqueType(item.name, item.source)
+        selector.inferred = item.inferred
+        selectors.add (selector, true, item.standIn)
   if selectors.len == 0: return
   let active = activeSemanticModules(nimcacheDir, mainSource)
   let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
-  for (selector, shared) in selectors:
+  for (selector, shared, standIn) in selectors:
     var matches: seq[NativeOpaqueExport]
     for path in semanticBifPaths(nimcacheDir):
       let identity = bifModuleSuffix(path)
@@ -516,17 +818,27 @@ proc nativeOpaqueExports*(
             includeProc(selector.name, selector.source).matchesNativeSourcePaths(
               sourcePaths, symbol.semanticName
             ):
-          if shared:
-            let sourceType = declaration.findChildTag("type0")
-            if not sourceType.cursorIsNil and not sourceType.findChildTag("genericparams").cursorIsNil:
+          let sourceType = declaration.findChildTag("type0")
+          if not sourceType.cursorIsNil and not sourceType.findChildTag("genericparams").cursorIsNil:
+            if shared:
               fail("subclassable native type " & selector.name &
                 " requires a concrete reference; select a named specialization in typeImports")
+            fail("opaque native type " & selector.name & " is generic; declare a named " &
+              "specialization such as `Float" & selector.name & "* = " & selector.name &
+              "[float32]` and select that name in opaqueTypes")
+          if standIn and declaration.refObjectBody.cursorIsNil:
+            fail("stand-in native type " & selector.name &
+              " must be declared as `ref object`")
           matches.add NativeOpaqueExport(
             sourcePath: source,
             typeName: selector.name,
             nifSymbol: symbol,
             hookPrefix: "binny_opaque_" & symbol.mangleCName,
             subclassable: shared,
+            standIn: standIn,
+            inferred: selector.inferred,
+            fieldNames: if standIn: declaration.exportedFieldNames else: @[],
+            fieldDefaults: if standIn: declaration.fieldDefaults else: @[],
           )
     if matches.len != 1:
       fail(
@@ -776,6 +1088,11 @@ proc publicRoutineSymbols*(
   var concrete_declarations: Table[string, Cursor]
   for instance in instances:
     if instance.origin in generic_origins:
+      # Instances with `typedesc` parameters stay in the producer; callers
+      # reach them through ordinary routines that instantiate them.
+      loadEvidence()
+      if evidence.hasTypeDescParameter(instance.declaration):
+        continue
       concrete_declarations[instance.symbol] = instance.declaration
       let position = instance.declaration.rawLineInfo
       generic_instances.add NativeExportSymbol(
@@ -1225,6 +1542,8 @@ proc compiledOpaqueExports*(
       opaque.finalRef = opaque.hookPrefix & "HandleAbi" in definitions
       if opaque.subclassable and opaque.rootRef and opaque.hookPrefix & "VTableOffset" notin definitions:
         fail("rebuild the producer with subclassable enabled for " & opaque.typeName)
+      if opaque.standIn and opaque.rootRef and opaque.hookPrefix & "DestroyPayload" notin definitions:
+        fail("rebuild the producer with stand-in declarations enabled for " & opaque.typeName)
 
 proc resolveCNativeSymbols(
     nimcacheDir: string, symbols: openArray[NativeExportSymbol]
@@ -1534,6 +1853,19 @@ proc binnyIteratorFactory(
     content.add "when not defined(c):\n"
     content.add "  {.error: \"Shared subclassable native references require the C backend.\".}\n"
     content.add nativeTypeInfoDeclarations
+  if opaqueExports.anyIt(it.standIn):
+    content.add """
+macro binnyBaseObject(T: typedesc): untyped =
+  ## The object payload inherited by the `ref object` type `T`.
+  var impl = getTypeImpl(T)
+  if impl.kind == nnkBracketExpr: impl = getTypeImpl(impl[1])
+  if impl.kind == nnkRefTy: impl = getTypeImpl(impl[0])
+  expectKind impl, nnkObjectTy
+  if impl[1].kind == nnkEmpty: return bindSym"RootObj"
+  result = impl[1][0]
+  let base = result.getTypeImpl
+  if base.kind == nnkRefTy: result = base[0]
+"""
   for opaque in opaqueExports:
     let qualified =
       aliases[opaque.sourcePath] & "." & opaque.typeName.nimQuotedIdentifier
@@ -1557,6 +1889,21 @@ proc binnyIteratorFactory(
         "PayloadSize(): int {.used, exportc.} = sizeof(" & payload & ")\n"
       content.add "  proc " & opaque.hookPrefix &
         "PayloadAlignment(): int {.used, exportc.} = alignof(" & payload & ")\n"
+      if opaque.standIn:
+        # A stand-in mirrors this layout; destruction stays in the producer.
+        content.add "  proc " & opaque.hookPrefix &
+          "BasePayloadSize(): int {.used, exportc.} = sizeof(binnyBaseObject(" &
+          qualified & "))\n"
+        content.add "  proc " & opaque.hookPrefix &
+          "DestroyPayload(value: pointer) {.used, exportc.} =\n"
+        content.add "    `=destroy`(cast[ptr " & payload & "](value)[])\n"
+        for field in opaque.fieldNames:
+          content.add "  proc " & opaque.hookPrefix & "FieldOffset_" & field &
+            "(): int {.used, exportc.} = offsetOf(" & payload & ", " &
+            field.nimQuotedIdentifier & ")\n"
+          content.add "  proc " & opaque.hookPrefix & "FieldSize_" & field &
+            "(): int {.used, exportc.} = sizeof(default(" & payload & ")." &
+            field.nimQuotedIdentifier & ")\n"
     elif hasSharedRefs:
       content.add "  proc " & opaque.hookPrefix &
         "IsInstance(value: system.RootRef): bool {.used, exportc.} = value of " & qualified & "\n"
@@ -1898,7 +2245,7 @@ proc nativeExportSymbols*(
   let mainSource = cBuildState(nimcacheDir).getOrDefault("mainSource").getStr
   let definitions = cBackendSymbols(nimcacheDir)
   for opaque in nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, exportConfig, includeShared = true):
-    let suffixes = if opaque.subclassable:
+    var suffixes = if opaque.subclassable:
                      @["RefAbi", "Size", "Alignment", "PayloadSize", "PayloadAlignment", "TypeInfo", "VTableOffset"]
                    elif opaque.hookPrefix & "IsInstance" in definitions:
                      @["RefAbi", "Size", "Alignment", "IsInstance"]
@@ -1908,6 +2255,10 @@ proc nativeExportSymbols*(
                      @["HandleAbi", "DestroyHandle", "CopyHandle", "Size", "Alignment"]
                    else:
                      @["Destroy", "Copy", "Size", "Alignment"]
+    if opaque.standIn:
+      suffixes.add ["BasePayloadSize", "DestroyPayload"]
+      for field in opaque.fieldNames:
+        suffixes.add ["FieldOffset_" & field, "FieldSize_" & field]
     for suffix in suffixes:
       let name = opaque.hookPrefix & suffix
       if name notin definitions:

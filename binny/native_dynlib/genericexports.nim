@@ -196,6 +196,10 @@ proc typeExpression(evidence: GenericEvidence, symbol: string,
   of tyPointer: result = "pointer"
   of tyAlias:
     result = evidence.typeExpression(typ.sons[^1], sources, visiting)
+  of tyTypeDesc:
+    if typ.sons.len == 0:
+      fail("generic argument " & symbol & " is an unconstrained typedesc")
+    result = "typedesc[" & evidence.typeExpression(typ.sons[^1], sources, visiting) & "]"
   of tyGenericInst, tyGenericInvocation:
     result = evidence.typeExpression(typ.sons[0], sources, visiting) & "["
     let limit = typ.sons.len - ord(typ.kind == tyGenericInst)
@@ -219,7 +223,9 @@ proc typeExpression(evidence: GenericEvidence, symbol: string,
     result = container & evidence.typeExpression(typ.sons[^1], sources, visiting)
     if container.endsWith("["): result.add "]"
   else:
-    fail("generic argument needs a public type declaration: " & symbol)
+    let declared = if typ.nominal.len > 0: " declared as " & typ.nominal.split('.')[0] else: ""
+    fail("generic argument " & symbol & " (" & $typ.kind & declared &
+      ") needs a public type declaration")
 
 proc signatureTypes(evidence: GenericEvidence, declaration: Cursor): seq[string] =
   let descriptor = declaration.findChildTag("td")
@@ -254,7 +260,55 @@ proc signatureTypes(evidence: GenericEvidence, declaration: Cursor): seq[string]
   params.sort(proc(a, b: tuple[position: int, symbol: string]): int = cmp(a.position, b.position))
   for param in params: result.add param.symbol
 
+proc isTypeDesc(evidence: GenericEvidence, symbol: string,
+    visited: var HashSet[string]): bool =
+  if symbol in visited or symbol notin evidence.types:
+    return false
+  visited.incl symbol
+  let typ = evidence.types[symbol]
+  if typ.kind == tyTypeDesc:
+    return true
+  if typ.sons.len == 0:
+    return false
+  case typ.kind
+  of tyAlias, tyGenericBody:
+    evidence.isTypeDesc(typ.sons[^1], visited)
+  of tyGenericInst:
+    # The realized body can be the operand of typedesc, so check the head too.
+    evidence.isTypeDesc(typ.sons[^1], visited) or
+      evidence.isTypeDesc(typ.sons[0], visited)
+  of tyGenericInvocation:
+    evidence.isTypeDesc(typ.sons[0], visited)
+  else:
+    false
+
+proc hasTypeDescParameter*(evidence: GenericEvidence, declaration: Cursor): bool =
+  ## A `typedesc` parameter exists only at compile time, so a routine with one
+  ## has no C entry point that takes it.
+  let types = evidence.signatureTypes(declaration)
+  var visited: HashSet[string]
+  for index in 1..<types.len:
+    if evidence.isTypeDesc(types[index], visited):
+      return true
+
+proc overloadParameterTypesImpl(evidence: GenericEvidence, declaration: Cursor,
+    sources: var seq[string]): seq[string]
+
+template withRoutineContext(declaration: Cursor, body: untyped) =
+  ## Names the routine whose signature an argument failure came from.
+  try:
+    body
+  except GenericExportError as error:
+    let routine = declaration.findChildKind(SymbolDef)
+    let name = if routine.cursorIsNil: "a generic routine" else: routine.symName
+    fail(error.msg & " in exported routine " & name.split('.')[0] & " (" & name & ")")
+
 proc overloadParameterTypes*(evidence: GenericEvidence, declaration: Cursor,
+    sources: var seq[string]): seq[string] =
+  withRoutineContext(declaration):
+    result = evidence.overloadParameterTypesImpl(declaration, sources)
+
+proc overloadParameterTypesImpl(evidence: GenericEvidence, declaration: Cursor,
     sources: var seq[string]): seq[string] =
   let types = evidence.signatureTypes(declaration)
   if types.len == 0:
@@ -263,7 +317,15 @@ proc overloadParameterTypes*(evidence: GenericEvidence, declaration: Cursor,
     var visiting = initHashSet[string]()
     result.add evidence.typeExpression(types[index], sources, visiting)
 
+proc specializationArgumentsImpl(evidence: GenericEvidence, origin, instance: Cursor,
+    sources: var seq[string]): seq[string]
+
 proc specializationArguments*(evidence: GenericEvidence, origin, instance: Cursor,
+    sources: var seq[string]): seq[string] =
+  withRoutineContext(instance):
+    result = evidence.specializationArgumentsImpl(origin, instance, sources)
+
+proc specializationArgumentsImpl(evidence: GenericEvidence, origin, instance: Cursor,
     sources: var seq[string]): seq[string] =
   let instance_symbol = instance.findChildKind(SymbolDef).symName
   if instance_symbol in evidence.offers:

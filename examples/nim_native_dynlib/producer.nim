@@ -2,6 +2,11 @@ import std/tables
 import support
 export support
 
+when defined(binnyExampleWidgets):
+  # Subclassable widgets use the C backend; see `config.nims`.
+  import widgets
+  export widgets
+
 type
   Vec2* = object
     x*, y*: float32

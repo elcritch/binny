@@ -14,6 +14,11 @@ let
   consumerSource = exampleDir / "consumer.nim"
   consumerBinary = exampleDir / "consumer"
   bindings = exampleDir / "generated" / "producer_abi.nim"
+  # Subclassable widgets need the C backend and ARC. The incremental backend
+  # builds the rest of the example, still under ORC.
+  widgets = producerBackend == "c"
+  memoryManager = if widgets: "--mm:arc" else: "--mm:orc"
+  widgetArgs = if widgets: @["-d:binnyExampleWidgets"] else: @[]
 
 var nativeBuild = initNativeDynlibBuildConfig(
   producerSource,
@@ -21,10 +26,11 @@ var nativeBuild = initNativeDynlibBuildConfig(
   buildRoot = exampleDir / "nimcache",
   sourceRoot = exampleDir,
   bindingsPath = bindings,
-  exportConfigPath = exampleDir / "native_dynlib.json",
+  exportConfigPath = exampleDir /
+    (if widgets: "native_dynlib_widgets.json" else: "native_dynlib.json"),
   backend = producerBackend,
 )
-nativeBuild.nimArgs = @["--mm:orc", "-d:useMalloc"]
+nativeBuild.nimArgs = @[memoryManager, "-d:useMalloc"] & widgetArgs
 
 let
   consumerCache = nativeBuild.nativeBuildDir / "consumer"
@@ -89,14 +95,13 @@ proc buildConsumer() =
     raise
       newException(IOError, "generated bindings are missing; run `nim bindings` first")
   runNim(
-    [
+    @[
       "c",
-      "--mm:orc",
+      memoryManager,
       "-d:useMalloc",
       "--nimcache:" & consumerCache,
       "--out:" & consumerBinary,
-      consumerSource,
-    ]
+    ] & widgetArgs & @[consumerSource]
   )
 
 proc runConsumer() =
@@ -109,7 +114,7 @@ proc checkMoveOnlyBinding() =
       "c",
       "--hints:off",
       "--warnings:off",
-      "--mm:orc",
+      memoryManager,
       "-d:useMalloc",
       "--nimcache:" & consumerCache,
       "--out:" & (consumerCache / "consumer_copy_should_fail"),

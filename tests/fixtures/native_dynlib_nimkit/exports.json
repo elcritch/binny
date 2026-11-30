@@ -1,0 +1,77 @@
+{
+  "includeProcs": [
+    {
+      "source": "responders.nim",
+      "name": "*"
+    },
+    {
+      "source": "viewbase.nim",
+      "name": "*"
+    },
+    {
+      "source": "controls.nim",
+      "name": "*"
+    },
+    {
+      "source": "buttons.nim",
+      "name": "*"
+    },
+    {
+      "source": "tablecore.nim",
+      "name": "*"
+    },
+    {
+      "source": "viewbindings.nim",
+      "name": "*"
+    },
+    {
+      "source": "markdownviews.nim",
+      "name": "*"
+    },
+    {
+      "source": "animations.nim",
+      "name": "*"
+    }
+  ],
+  "typeImports": [
+    {
+      "name": "DynamicAgent",
+      "source": "$pkg/agents.nim",
+      "subclassable": true
+    },
+    {
+      "name": "StyleRole",
+      "source": "$pkg/stylevalues.nim"
+    },
+    {
+      "name": "Rect",
+      "module": "bumpy",
+      "source": "$pkg/bumpy.nim"
+    },
+    {
+      "name": "Color",
+      "module": "chroma",
+      "source": "$pkg/chroma/colortypes.nim"
+    },
+    {
+      "name": "Responder",
+      "source": "responders.nim",
+      "standIn": true
+    },
+    {
+      "name": "View",
+      "source": "viewbase.nim",
+      "standIn": true
+    }
+  ],
+  "opaqueTypes": [
+    {
+      "name": "Animation",
+      "source": "animations.nim"
+    },
+    {
+      "name": "FloatAnimation",
+      "source": "animations.nim"
+    }
+  ]
+}

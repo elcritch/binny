@@ -28,6 +28,7 @@ type
     name*: string
     nifSymbol*: string
     ordinal*: int64
+    display*: string ## Custom `$` string, when the declaration gives one.
 
   NativeField* = object
     name*: string
@@ -91,6 +92,14 @@ type
     record*: seq[NativeRecordPart]
     sharedRootRef*: bool
     sharedHookPrefix*: string
+    ## Consumers receive a generated declaration with the producer's runtime
+    ## identity. ``importModule`` names it once the generator places it.
+    standIn*: bool
+    standInFields*: seq[string] ## Exported own fields with producer layout probes.
+    standInDefaults*: seq[tuple[name, value: string]] ## See ``NativeOpaqueExport``.
+    standInDefaultExprs*: seq[tuple[name: string, expression: NativeDefault]]
+    declaringSource*: string ## Absolute producer source of an imported type.
+    baseSemanticSymbol*: string ## Declaration a stand-in inherits from.
     opaque*: bool
     opaqueRef*: bool
     opaqueRootRef*: bool ## A producer-owned reference with dynamic RTTI.
@@ -156,6 +165,8 @@ type
     types*: seq[NativeType]
     hooks*: seq[NativeHook]
     procs*: seq[NativeProc]
+
+const standInModulePrefix* = "binny-stand-in:"
 
 # Both generated modules evaluate this expression using their own build flags.
 # Bits 29 and 30 distinguish virtual method tables and 4-byte allocator alignment
