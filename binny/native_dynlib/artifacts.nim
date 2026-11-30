@@ -642,6 +642,10 @@ proc generateOpaqueRefHelpers*(
     if typ.opaqueAncestors.anyIt(it in sharedRoots):
       result.add "proc " & prefix & "IsInstance(value: system.RootRef): bool " &
         "{.importc, dynlib: " & library & ".}\n"
+    if typ.opaqueAncestors.len > 0:
+      # Type-level clients can look up inherited declarations in ancestor order.
+      result.add "template binnyOpaqueBaseType*(_: typedesc[" & name &
+        "]): typedesc = " & names[typ.opaqueAncestors[0]] & "\n"
     for index, ancestor in typ.opaqueAncestors:
       let base = names[ancestor]
       result.add "converter " & prefix & "Upcast" & $index & "*(value: " & name &

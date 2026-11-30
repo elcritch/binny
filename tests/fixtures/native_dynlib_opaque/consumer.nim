@@ -12,6 +12,8 @@ static:
     original[] = other[]
   )
   doAssert not declared(Control)
+  doAssert binnyOpaqueBaseType(Button) is Widget
+  doAssert not compiles(binnyOpaqueBaseType(Widget))
   doAssert not compiles(default(Widget).caption)
   doAssert not compiles(buttonLeaseLabel(default(Widget)))
 
