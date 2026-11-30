@@ -58,6 +58,8 @@ type
     includeProcs*: seq[NativeProcSelector]
     ## Ordinary exported Nim templates to project through their public facades.
     includeTemplates*: seq[NativeProcSelector]
+    ## Ordinary exported inline Nim iterators to project through their public facades.
+    includeIterators*: seq[NativeProcSelector]
     ## Public procedures removed from the native export surface.
     excludeProcs*: seq[NativeProcSelector]
     ## Raise an error when an inclusion or exclusion matches no public procedure.
@@ -98,6 +100,10 @@ func includeProc*(
 
 func includeTemplate*(name: string, source = ""): NativeProcSelector =
   ## Selects ordinary exported templates by declaring source and Nim name.
+  includeProc(name, source)
+
+func includeIterator*(name: string, source = ""): NativeProcSelector =
+  ## Selects ordinary exported inline iterators by declaring source and Nim name.
   includeProc(name, source)
 
 func importType*(name, module: string, exported = true, source = "", subclassable = false): NativeTypeImport =
@@ -179,10 +185,12 @@ proc validateNativeExportConfig*(config: NativeExportConfig) =
     selector.validateSelector("native export exclusion")
   for selector in config.includeProcs:
     selector.validateSelector("native export inclusion")
-  for selector in config.includeTemplates:
-    selector.validateSelector("native template inclusion")
-    if selector.typeArgs.len != 0 or selector.paramTypes.isSome:
-      fail("native template inclusion accepts only source and name")
+  for (kind, selectors) in [("template", config.includeTemplates), ("iterator", config.includeIterators)]:
+    for selector in selectors:
+      let description = "native " & kind & " inclusion"
+      selector.validateSelector(description)
+      if selector.typeArgs.len != 0 or selector.paramTypes.isSome:
+        fail(description & " accepts only source and name")
   for selector in config.excludeDeclarations:
     validateSelector(includeProc(selector.name, selector.source), "native declaration exclusion")
     if selector.bindingModule.len > 0 and selector.bindingModule.normalize notin paths:
@@ -211,6 +219,7 @@ proc initNativeExportConfig*(
     defaultImports: openArray[NativeDefaultImport] = [],
     excludeDeclarations: openArray[NativeDeclarationSelector] = [],
     includeTemplates: openArray[NativeProcSelector] = [],
+    includeIterators: openArray[NativeProcSelector] = [],
 ): NativeExportConfig =
   ## Creates a validated native export configuration.
   result.bindingModules = @bindingModules
@@ -218,6 +227,7 @@ proc initNativeExportConfig*(
   result.excludeProcs = @excludeProcs
   result.includeProcs = @includeProcs
   result.includeTemplates = @includeTemplates
+  result.includeIterators = @includeIterators
   result.requireMatches = requireMatches
   result.typeImports = @typeImports
   result.defaultImports = @defaultImports
@@ -280,7 +290,7 @@ proc parseTypeList(node: JsonNode, description: string): seq[string] =
 proc parseSelector(node: JsonNode, field: string, index: int): NativeProcSelector =
   let description = field & "[" & $index & "]"
   node.requireObject(description)
-  if field == "includeTemplates":
+  if field in ["includeTemplates", "includeIterators"]:
     node.rejectUnknownFields(["source", "name"], description)
   else:
     node.rejectUnknownFields(["source", "name", "typeArgs", "paramTypes"], description)
@@ -343,7 +353,7 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
   root.requireObject("native export config")
   root.rejectUnknownFields(
     ["includeProcs", "excludeProcs", "requireMatches", "typeImports", "opaqueTypes",
-      "bindingModules", "defaultImports", "excludeDeclarations", "includeTemplates"],
+      "bindingModules", "defaultImports", "excludeDeclarations", "includeTemplates", "includeIterators"],
     "native export config",
   )
 
@@ -427,5 +437,6 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
     root.parseSelectors("excludeProcs"), requireMatches, root.parseSelectors("includeProcs"),
     typeImports, opaqueTypes,
     bindingModules = bindingModules, defaultImports = defaultImports,
-    excludeDeclarations = declarationSelectors, includeTemplates = root.parseSelectors("includeTemplates")
+    excludeDeclarations = declarationSelectors, includeTemplates = root.parseSelectors("includeTemplates"),
+    includeIterators = root.parseSelectors("includeIterators")
   )

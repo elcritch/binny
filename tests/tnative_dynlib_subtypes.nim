@@ -140,6 +140,7 @@ static:
   doAssert not declared(split_abi.pkSecond)
   doAssert not declared(repeated.projectedScoped)
   doAssert not declared(base.withTiming)
+  doAssert not declared(base.timingOffsets)
   doAssert not declared(contracts_b.withTiming)
   doAssert not declared(contracts_a.unselectedTiming)
   doAssert not declared(split_abi.unselectedTiming)
@@ -148,6 +149,10 @@ static:
 var calls = 0
 withTiming():
   doAssert lastTiming() == 5
+  var offsets: seq[int64]
+  for offset in timingOffsets(2):
+    offsets.add offset
+  doAssert offsets == @[5'i64, 6'i64]
   inc calls
 doAssert calls == 1
 doAssert lastTiming() == -1
@@ -188,6 +193,7 @@ doAssert subtypes_abi.lastTiming() == -1
   var descendantOnly = loadNativeExportConfig(temporary / "exports.json")
   descendantOnly.includeProcs = @[includeProc("makeHidden", "producer.nim")]
   descendantOnly.includeTemplates = @[]
+  descendantOnly.includeIterators = @[]
   descendantOnly.typeImports = descendantOnly.typeImports.filterIt(it.name == "Base")
   let minimal = initBifNativeBindingsConfig(
     source,

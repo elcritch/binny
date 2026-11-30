@@ -6,7 +6,7 @@ import ./nif/[bif, nifcore, nifqueries]
 
 type
   TemplateEvidence* = object
-    symbol*, source*, file*: string
+    symbol*, source*, file*, kind*: string
     line*, column*: int
     references*: seq[string]
 
@@ -39,11 +39,12 @@ func semanticName*(symbol: string): string =
   let index = symbol.rfind('.', last = last - 1)
   if index >= 0: symbol[0 ..< index] else: symbol[0 ..< last]
 
-proc templateKind*(declaration: Cursor): bool =
+proc sourceRoutineKind*(declaration: Cursor): string =
   var children = declaration.childCursor()
   children.skip # Declared symbol.
   children.skip # Visibility.
-  result = children.tagIs("template")
+  if children.tagIs("template") or children.tagIs("iterator"):
+    result = children.tagName
 
 proc boundReferences(node: Cursor, references: var HashSet[string]) =
   if node.cursorIsNil:
@@ -66,14 +67,14 @@ proc boundReferences(node: Cursor, references: var HashSet[string]) =
   else:
     discard
 
-proc readTemplateEvidence*(declaration: Cursor, symbol, source: string): TemplateEvidence =
+proc readTemplateEvidence*(declaration: Cursor, symbol, source, kind: string): TemplateEvidence =
   let location = declaration.rawLineInfo
-  result = TemplateEvidence(symbol: symbol, source: source, file: declaration.lineInfoFile,
+  result = TemplateEvidence(symbol: symbol, source: source, file: declaration.lineInfoFile, kind: kind,
     line: int(location.line), column: int(location.col))
   var references: HashSet[string]
   var child = declaration.childCursor()
   while child.hasMore:
-    if child.tagIs("template"):
+    if child.tagIs(kind):
       boundReferences(child.findChildTag("stmts"), references)
       boundReferences(child.findChildTag("pragma"), references)
     elif child.tagIs("td"):
@@ -111,7 +112,8 @@ proc nameText(node: PNode): string =
     ""
 
 proc findTemplate(node: PNode, evidence: TemplateEvidence): PNode =
-  if node.kind == nkTemplateDef:
+  if (node.kind == nkTemplateDef and evidence.kind == "template") or
+      (node.kind == nkIteratorDef and evidence.kind == "iterator"):
     let name = nameNode(node[0])
     if int(name.info.line) == evidence.line and int(name.info.col) == evidence.column and
         cmpIgnoreStyle(nameText(name), semanticName(evidence.symbol)) == 0:
@@ -219,8 +221,13 @@ proc sharedImport(source, sourceRoot, libraryRoot, name: string, isType: bool,
         return item.module
   result = standardImport(source, libraryRoot)
 
+proc usedPragma(node: PNode, name: string): bool =
+  for pragma in node[pragmasPos]:
+    if pragma.kind == nkIdent and cmpIgnoreStyle(pragma.ident.s, name) == 0:
+      return true
+
 proc templateFailure(evidence: TemplateEvidence, message: string) {.noreturn.} =
-  fail("cannot project native template " & evidence.symbol.semanticName & " at " &
+  fail("cannot project native " & evidence.kind & " " & evidence.symbol.semanticName & " at " &
     evidence.file & ":" & $evidence.line & ": " & message)
 
 proc renderProjectedTemplate*(evidence: TemplateEvidence, sourceRoot: string,
@@ -230,6 +237,8 @@ proc renderProjectedTemplate*(evidence: TemplateEvidence, sourceRoot: string,
   let node = findTemplate(file, evidence)
   if node == nil:
     templateFailure(evidence, "no matching ordinary source declaration; rebuild the producer")
+  if evidence.kind == "iterator" and usedPragma(node, "closure"):
+    templateFailure(evidence, "only inline iterators can be projected as source")
   result.body = node.renderTree & "\n"
 
   var imports: seq[SourceImport]
@@ -318,20 +327,20 @@ proc renderProjectedTemplate*(evidence: TemplateEvidence, sourceRoot: string,
       if qualifier.len > 0 and clientPath.len == 0:
         templateFailure(evidence, "cannot preserve qualifier " & qualifier & " for " & name &
           " without a shared type import")
-    of "proc", "func", "method", "converter", "iterator":
+    of "iterator", "template":
+      if symbol in selectedTemplates:
+        if qualifier.len > 0:
+          templateFailure(evidence, "qualified projected source declaration " & name)
+        result.dependencies.addUnique symbol
+        continue
+      if not bound.isModuleOwned(source):
+        continue
+    of "proc", "func", "method", "converter":
       if not bound.isModuleOwned(source):
         continue
       result.routines.addUnique((symbol, qualifier,
         if bound.exported: importLine(clientPath, qualifier, name) else: ""))
       continue
-    of "template":
-      if symbol in selectedTemplates:
-        if qualifier.len > 0:
-          templateFailure(evidence, "qualified projected template dependency " & name)
-        result.dependencies.addUnique symbol
-        continue
-      if not bound.isModuleOwned(source):
-        continue
     of "macro", "const", "let", "var":
       if not bound.isModuleOwned(source):
         continue

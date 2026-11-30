@@ -25,3 +25,9 @@ proc privateTiming(): int64 =
 
 template usesPrivateTiming*(): int64 =
   privateTiming()
+
+
+iterator timingOffsets*(count: int): int64 =
+  let milliseconds = lastTiming()
+  for offset in 0 ..< count:
+    yield milliseconds + int64(offset)

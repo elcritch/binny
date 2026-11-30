@@ -13,6 +13,7 @@
       "name": "lastTiming"
     }
   ],
+  "includeIterators": [{"source": "timing.nim", "name": "timingOffsets"}],
   "includeTemplates": [
     {
       "source": "timing.nim",

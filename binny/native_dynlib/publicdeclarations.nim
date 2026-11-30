@@ -101,7 +101,9 @@ proc selectedPublicNativeDeclarations*(nimcacheDir, sourceRoot, sourcePath: stri
   var registrations: OrderedTable[string, PublicNativeDeclaration]
   var sources: Table[string, SourceModule]
   var templates: OrderedTable[string, TemplateEvidence]
-  var matched = newSeq[bool](config.includeTemplates.len)
+  let sourceSelectors = [("template", config.includeTemplates), ("iterator", config.includeIterators)]
+  var matched = [newSeq[bool](config.includeTemplates.len),
+    newSeq[bool](config.includeIterators.len)]
   for path in sorted(toSeq(activeSemanticBifPaths(nimcacheDir, sourcePath))):
     var module = bif.load(path)
     let source = module.readModuleSource()
@@ -126,26 +128,31 @@ proc selectedPublicNativeDeclarations*(nimcacheDir, sourceRoot, sourcePath: stri
         if registration.symbol in registrations and registrations[registration.symbol] != registration:
           fail("multiple client bodies registered for public native symbol " & registration.symbol)
         registrations[registration.symbol] = registration
-      elif config.includeTemplates.len > 0 and visibility == ivExported and
-          name.semanticModule == moduleName and declaration.tagIs("sd") and
-          declaration.templateKind:
-        var selected = false
-        for index, selector in config.includeTemplates:
-          if selector.matchesNativeSource(source, sourceRoot, compilerPaths, name.semanticName) or
-              selector.matchesNativeSource(declaration.lineInfoFile, sourceRoot, compilerPaths,
-                name.semanticName):
-            matched[index] = true
-            selected = true
-        if selected:
-          templates[name] = readTemplateEvidence(declaration, name, source)
+      elif (config.includeTemplates.len > 0 or config.includeIterators.len > 0) and
+          visibility == ivExported and name.semanticModule == moduleName and
+          declaration.tagIs("sd"):
+        let kind = declaration.sourceRoutineKind
+        for category, (wantedKind, selectors) in sourceSelectors:
+          if kind != wantedKind:
+            continue
+          var selected = false
+          for index, selector in selectors:
+            if selector.matchesNativeSource(source, sourceRoot, compilerPaths, name.semanticName) or
+                selector.matchesNativeSource(declaration.lineInfoFile, sourceRoot, compilerPaths,
+                  name.semanticName):
+              matched[category][index] = true
+              selected = true
+          if selected:
+            templates[name] = readTemplateEvidence(declaration, name, source, kind)
   for source in wanted.keys:
     fail("binding module was not imported by the producer: " & source)
 
   if config.requireMatches:
-    for index, selector in config.includeTemplates:
-      if not matched[index]:
-        fail("native template inclusion matched no public template: " & selector.source &
-          " " & selector.name)
+    for category, (kind, selectors) in sourceSelectors:
+      for index, selector in selectors:
+        if not matched[category][index]:
+          fail("native " & kind & " inclusion matched no public " & kind & ": " &
+            selector.source & " " & selector.name)
   var owners: Table[string, seq[int]]
   proc collectOwners(symbol: string) =
     let source = sources.getOrDefault(symbol.semanticModule).source

@@ -146,11 +146,12 @@ module re-exports the shared `nativeLibrary` loader setting.
 Staging the library also generates these modules. Distribute the generated
 directory tree alongside the library.
 
-### Select exported templates
+### Select exported templates and inline iterators
 
 Use `includeTemplates` to make an ordinary exported Nim template available in
 the generated binding. Select it by its declaring source and name. Each facade
 that publicly exports the template re-exports the same generated declaration.
+Use `includeIterators` with the same selector format for inline iterators.
 
 ```json
 {
