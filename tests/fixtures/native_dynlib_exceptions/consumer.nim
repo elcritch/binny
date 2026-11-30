@@ -49,6 +49,16 @@ block raising_varargs:
   doAssertRaises ValueError:
     discard sumPositive(ExternalValue(amount: -1))
 
+block converted_varargs:
+  # The bindings keep each conversion routine, which runs at the call site.
+  doAssert sumPositive(2, ExternalValue(amount: 3), 4) == 9
+  doAssertRaises ValueError:
+    discard sumPositive(-1)
+  doAssert joinTexts(1, "a", true) == "1atrue"
+
+block wildcard_generic_instance:
+  doAssert firstValue([6, 7]) == 6
+
 block inferred_effect:
   try:
     inferredFailure()

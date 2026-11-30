@@ -67,6 +67,8 @@ type
     baseTypeSymbol*: string
     indexTypeSymbol*: string
     elementTypeSymbol*: string
+    ## Routine applied to each argument of ``varargs[T, conversion]``.
+    varargsConverter*: string
     arrayLength*: int64
     rangeLow*, rangeHigh*: string ## Resolved literals in the range's base type.
     size*: int64

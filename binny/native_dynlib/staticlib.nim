@@ -274,6 +274,24 @@ proc matchesNativeSource*(
     sourceSelectorPaths(sourcePath, sourceRoot, compilerPaths), name
   )
 
+proc selectedOnlyByNamePattern(
+    routine: NativeExportSymbol, sourceRoot: string, compilerPaths: openArray[string],
+    exportConfig: NativeExportConfig,
+    matchesParameters: ParameterMatcher,
+): bool =
+  ## Whether ``includeProcs`` selects the routine only through name globs.
+  let
+    candidates = sourceSelectorPaths(routine.sourcePath, sourceRoot, compilerPaths)
+    name = semanticName(routine.nifSymbol)
+  for selector in exportConfig.includeProcs:
+    if selector.matchesNativeSourcePaths(candidates, name) and
+        (selector.paramTypes.isNone or
+         matchesParameters(routine.nifSymbol, selector.paramTypes.get)):
+      if '*' notin selector.name or selector.typeArgs.len > 0 or
+          selector.paramTypes.isSome:
+        return false
+      result = true
+
 proc compilerRelativeSourcePath(
     sourcePath, sourceRoot: string, compilerPaths: openArray[string]
 ): string =
@@ -1166,8 +1184,17 @@ proc publicRoutineSymbols*(
         var routine: NativeExportSymbol
         for candidate in generic_instances:
           if candidate.nifSymbol == instance.symbol: routine = candidate
-        routine.genericArguments = evidence.specializationArguments(
-          evidence.originDeclaration(instance.origin), instance.declaration, routine.genericSources)
+        try:
+          routine.genericArguments = evidence.specializationArguments(
+            evidence.originDeclaration(instance.origin), instance.declaration,
+            routine.genericSources)
+        except GenericExportError:
+          # A name pattern selects the specializations consumers can spell.
+          # The producer may also instantiate the routine with private types.
+          if routine.selectedOnlyByNamePattern(
+              sourceRoot, compilerPaths, exportConfig, matchesParameters):
+            continue
+          raise
         routine.genericSignature = routine.nifSymbol.semanticName &
           evidence.signatureKey(instance.declaration)
         for argument in routine.genericArguments:

@@ -39,6 +39,35 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
         @[producer]
     discard run(buildArguments)
 
+    if backend == "c" and memoryManager == "arc":
+      let
+        selectorConfig = temporary / "selector-exports.json"
+        selectorArguments = @[
+          temporary / "cache/c/tool" / ("native_dynlib" & ExeExt), "bindings",
+          temporary / "cache/c/producer", producer.parentDir, producer,
+          "libexceptions", temporary / "selector_abi.nim",
+          "--config:" & selectorConfig,
+        ]
+      for selector in [
+          %*{"source": "producer.nim", "name": "firstValue"},
+          %*{"source": "producer.nim", "name": "first*",
+             "typeArgs": ["producer.nim:HiddenValue"]}]:
+        let config = parseFile(temporary / "exports.json")
+        config["includeProcs"].add selector
+        writeFile(selectorConfig, $config)
+        let rejected = execCmdEx(command(selectorArguments))
+        doAssert rejected.exitCode != 0, rejected.output
+        doAssert "needs a public type declaration" in rejected.output, rejected.output
+
+      # An exact overload filter that does not select the private instance
+      # must not prevent the broad name glob from skipping it.
+      let config = parseFile(temporary / "exports.json")
+      config["includeProcs"].add %*{
+        "source": "producer.nim", "name": "firstValue",
+        "paramTypes": ["openArray[int]"]}
+      writeFile(selectorConfig, $config)
+      discard run(selectorArguments)
+
     let
       externalRoot = temporary / "external-packages/arbitrary-layout/src"
       compilerPaths = parseFile(
@@ -56,6 +85,10 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     doAssert "proc externalDouble*" in generated
     doAssert "proc identityValue*" in generated
     doAssert "portable/types\n" in generated
+    doAssert "varargs[ExternalValue, toExternalValue]" in generated
+    doAssert "varargs[string, `$`]" in generated
+    doAssert "proc firstValue*" in generated
+    doAssert "HiddenValue" notin generated
     if backend == "c":
       doAssert "iterator valuesThenFail*" in generated
 

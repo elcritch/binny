@@ -10,14 +10,32 @@ proc failValue*(message: string): int =
 proc failAfter*(duration = clock.initDuration(milliseconds = 250), position = doubleValue(21)) =
   raise newException(ValueError, $clock.inMilliseconds(duration) & " " & $position)
 
-proc toExternalValue(amount: int): ExternalValue =
+proc toExternalValue*(amount: int): ExternalValue =
   ExternalValue(amount: amount)
+
+proc toExternalValue*(value: ExternalValue): ExternalValue =
+  # Varargs conversion also applies to arguments already of the element type.
+  value
 
 proc sumPositive*(values: varargs[ExternalValue, toExternalValue]): int =
   for value in values:
     if value.amount < 0:
       raise newException(ValueError, "negative amount")
     result += value.amount
+
+proc joinTexts*(values: varargs[string, `$`]): string =
+  for value in values:
+    result.add value
+
+proc firstValue*[T](values: openArray[T]): T =
+  values[0]
+
+type HiddenValue = object
+  amount: int
+
+# A wildcard exports the instance consumers can name and keeps this one private.
+doAssert firstValue([HiddenValue(amount: 4)]).amount == 4
+doAssert firstValue([5]) == 5
 
 proc maybeText*(shouldFail: bool): string =
   if shouldFail:

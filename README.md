@@ -204,6 +204,8 @@ selects one overload and `typeArgs` selects a generic instance; spell named
 types as `source.nim:Type`. Generic routines are exported through the instances
 the producer realizes. Instances with a `typedesc` parameter stay in the
 library, because that parameter exists only at compile time.
+Name globs without `typeArgs` or `paramTypes` skip generic instances whose type
+arguments cannot be named publicly; explicit selections still report an error.
 
 ### Share types with consumers
 

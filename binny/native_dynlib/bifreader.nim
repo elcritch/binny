@@ -56,6 +56,8 @@ type
     baseTypeSymbol: string
     indexTypeSymbol: string
     elementTypeSymbol: string
+    ## Conversion routine named by ``varargs[T, conversion]``.
+    varargsConverter: string
     genericTypeSymbol: string
     genericArguments: seq[string]
     arrayLength: int64
@@ -334,6 +336,7 @@ type CompilerTypeContext = object
   rangeLengths: Table[string, int64]
   rangeBounds: Table[string, tuple[low, high: string]]
   procTypes: Table[string, NativeProc]
+  varargsConverters: Table[string, string]
   parameterDeclarations: ptr Table[string, Cursor]
 
 proc initCompilerTypeContext(): CompilerTypeContext =
@@ -348,6 +351,7 @@ proc initCompilerTypeContext(): CompilerTypeContext =
   result.rangeLengths = initTable[string, int64]()
   result.rangeBounds = initTable[string, tuple[low, high: string]]()
   result.procTypes = initTable[string, NativeProc]()
+  result.varargsConverters = initTable[string, string]()
   result.nextModuleId = 1
 
 proc compilerModuleId(context: var CompilerTypeContext, suffix: string): int32 =
@@ -768,8 +772,7 @@ proc loadCompilerTypeDef(context: var CompilerTypeContext, node: var Cursor): PT
       if result.kind == tyProc and nodeValue.tagName == "formalparams":
         procNode = nodeValue
       context.scanCompilerTypeDefs(nodeValue)
-      case nodeValue.kind
-      of TagLit:
+      if nodeValue.kind == TagLit:
         case nodeValue.tagName
         of "reclist":
           context.records[name] = bifRecord(nodeValue)
@@ -778,10 +781,14 @@ proc loadCompilerTypeDef(context: var CompilerTypeContext, node: var Cursor): PT
         of "range":
           context.rangeLengths[name] = bifRangeLength(nodeValue)
           context.rangeBounds[name] = bifRangeBounds(nodeValue)
+        of "ident":
+          # ``varargs[T, conversion]`` keeps the routine name for each call site.
+          if result.kind == tyVarargs:
+            let routine_name = nodeValue.findChildKind(Ident)
+            if not routine_name.cursorIsNil:
+              context.varargsConverters[name] = routine_name.strVal
         else:
           discard
-      else:
-        discard
       skip node
 
     result.ownerFieldImpl = context.loadCompilerSymbol(node)
@@ -929,6 +936,8 @@ proc compilerAbiLayout(
     # final son, matching ``ast.elementType``/``typeBodyImpl``.
     if typ.sonsImpl.len > 0:
       result.elementTypeSymbol = context.compilerTypeSymbol(typ.sonsImpl[^1])
+    if typ.kind == tyVarargs:
+      result.varargsConverter = context.varargsConverters.getOrDefault(symbol)
   else:
     discard
 
@@ -974,6 +983,8 @@ proc mergeLayout(layouts: var Table[string, AbiTypeEntry], layout: AbiTypeEntry)
     merged.indexTypeSymbol = layout.indexTypeSymbol
   if merged.elementTypeSymbol.len == 0:
     merged.elementTypeSymbol = layout.elementTypeSymbol
+  if merged.varargsConverter.len == 0:
+    merged.varargsConverter = layout.varargsConverter
   if merged.procInfo.nifSymbol.len == 0:
     merged.procInfo = layout.procInfo
   if merged.genericTypeSymbol.len == 0:
@@ -1539,6 +1550,7 @@ proc applyLayout(typ: var NativeType, layouts: Table[string, AbiTypeEntry]): boo
     typ.arrayLength = declared.arrayLength
   if typ.kind != ntAlias:
     typ.elementTypeSymbol = declared.elementTypeSymbol
+  typ.varargsConverter = declared.varargsConverter
   if typ.kind == ntProc:
     typ.procInfo = declared.procInfo
   typ.record = recordLayout.record
@@ -1552,6 +1564,7 @@ proc typeFromLayout(layout: AbiTypeEntry): NativeType =
   result.baseTypeSymbol = layout.baseTypeSymbol
   result.indexTypeSymbol = layout.indexTypeSymbol
   result.elementTypeSymbol = layout.elementTypeSymbol
+  result.varargsConverter = layout.varargsConverter
   result.arrayLength = layout.arrayLength
   result.rangeLow = layout.rangeLow
   result.rangeHigh = layout.rangeHigh

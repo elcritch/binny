@@ -275,7 +275,10 @@ proc typeNames*(api: NativeApi, qualifyImports = false): Table[string, string] =
         of ntOpenArray:
           rendered = "openArray[" & element & "]"
         of ntVarargs:
-          rendered = "varargs[" & element & "]"
+          rendered = "varargs[" & element
+          if typ.varargsConverter.len > 0:
+            rendered.add ", " & nimIdentifier(typ.varargsConverter)
+          rendered.add "]"
         of ntPointer:
           rendered = "ptr " & element
         of ntRef:
