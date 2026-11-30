@@ -127,6 +127,7 @@ doAssert projectedAttributed(default(ContractAttributedString)) == sizeof(pointe
 doAssert projectedKind() == 1
 doAssert subtypes_abi.projectedKind() == 1
 static:
+  doAssert base.UnusedChoice is split_abi.UnusedChoice
   doAssert not declared(contracts_a.parentDescription)
   doAssert not declared(subtypes_abi.parentDescription)
   doAssert not declared(contracts_a.projectedExcepted)

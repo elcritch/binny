@@ -21,6 +21,7 @@
     }
   ],
   "typeImports": [
+    {"name": "UnusedChoice", "source": "types.nim", "module": "types"},
     {
       "name": "Base",
       "module": "types",

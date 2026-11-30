@@ -2087,33 +2087,40 @@ proc applyTypeImports(
     api: var NativeApi, typeImports: openArray[NativeTypeImport],
     layouts: Table[string, AbiTypeEntry],
     modules: openArray[BifModule], nimcacheDir, sourceRoot: string,
+    unmaterializedTypes: var seq[NativeType],
 ) =
   var moduleSources: Table[string, string]
   let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
   for module in modules:
     moduleSources[module.identity] = module.sourcePath
-  for typeImport in typeImports:
-    var matchingIndex = -1
-    for index, typ in api.types:
-      if typ.name != typeImport.name:
-        continue
-      if not includeProc(typeImport.name, typeImport.source).matchesNativeSource(
+  proc matchingType(types: openArray[NativeType], selector: NativeProcSelector): int =
+    result = -1
+    for index, typ in types:
+      if typ.name != selector.name or not selector.matchesNativeSource(
           moduleSources.getOrDefault(symbolModule(typ.nifSymbol)), sourceRoot,
-          compilerPaths, typ.name,
-        ):
+          compilerPaths, typ.name):
         continue
-      if matchingIndex >= 0:
-        fail(
-          "native type import " & typeImport.name &
-            " matches more than one ABI type; specify its producer source"
-        )
-      matchingIndex = index
-    if matchingIndex < 0:
-      fail(
-        "native type import " & typeImport.name &
-          " was not found in the generated native ABI"
-      )
-    api.types[matchingIndex].applyTypeImport(typeImport, layouts)
+      if result >= 0:
+        fail("native type import " & selector.name &
+          " matches more than one ABI type; specify its producer source")
+      result = index
+
+  for typeImport in typeImports:
+    let selector = includeProc(typeImport.name, typeImport.source)
+    let abiIndex = matchingType(api.types, selector)
+    if abiIndex >= 0:
+      api.types[abiIndex].applyTypeImport(typeImport, layouts)
+      continue
+    # A projected declaration may use a public type with no emitted C layout.
+    # Import the original Nim declaration even when no native routine uses it.
+    let sourceIndex = if typeImport.subclassable: -1 else: matchingType(unmaterializedTypes, selector)
+    if sourceIndex < 0:
+      fail("native type import " & typeImport.name &
+        " was not found in the generated native ABI")
+    var typ = unmaterializedTypes[sourceIndex]
+    unmaterializedTypes.delete sourceIndex
+    typ.applyTypeImport(typeImport, layouts)
+    api.types.add typ
 
 proc configuredGenericImports(
     imports: openArray[NativeTypeImport],
@@ -2373,7 +2380,7 @@ proc buildNativeApi(
     result.types.add typ
 
   result.applyTypeImports(
-    ordinary_imports, layouts, description.modules, nimcacheDir, sourceRoot
+    ordinary_imports, layouts, description.modules, nimcacheDir, sourceRoot, unmaterializedTypes
   )
   var opaqueTypes = importedTypeSymbols(result, layouts)
   var selectedOpaqueTypes: Table[string, string]
@@ -2888,7 +2895,7 @@ proc buildNativeApi(
       if symbol in requiredTypes:
         required = true
         break
-    if required:
+    if required or (typ.imported and typ.exported and typ.typeId notin layouts):
       publicTypes.add typ
   result.types = publicTypes
   if opaqueRefPayloads.len > 0 or sharedRefPayloads.len > 0:
