@@ -77,6 +77,7 @@ block native_export_config_loads_json:
   configFile.write(
     """
 {
+  "includeTemplates": [{"name": "withFrame", "source": "drawing.nim"}],
   "includeProcs": [
     {"source": "bindings/*.nim", "name": "*"},
     {"source": "../support.nim", "name": "load*", "typeArgs": ["../backend.nim:State"],
@@ -99,6 +100,7 @@ block native_export_config_loads_json:
   configFile.close()
 
   let config = loadNativeExportConfig(configPath)
+  doAssert config.includeTemplates == @[includeTemplate("withFrame", "drawing.nim")]
   doAssert config.includeProcs.len == 2
   doAssert config.excludeProcs.len == 2
   doAssert not config.requireMatches
@@ -123,6 +125,14 @@ block native_export_config_rejects_malformed_parameter_types:
     writeFile(configPath, """{"includeProcs":[{"name":"render","paramTypes":""" & value & "}]}")
     doAssertRaises NativeExportConfigError:
       discard loadNativeExportConfig(configPath)
+
+block template_selectors_reject_unsupported_signature_filters:
+  let (file, path) = createTempFile("binny-template-selector-", ".json")
+  file.close()
+  defer: removeFile(path)
+  writeFile(path, """{"includeTemplates":[{"name":"withFrame","paramTypes":[]}]}""")
+  doAssertRaises NativeExportConfigError:
+    discard loadNativeExportConfig(path)
 
 block native_export_config_rejects_invalid_opaque_types:
   doAssert opaqueType("Renderer", "foo\\bar.nim").source == "foo/bar.nim"

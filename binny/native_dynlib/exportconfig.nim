@@ -56,6 +56,8 @@ type
     excludeDeclarations*: seq[NativeDeclarationSelector]
     ## When non-empty, only matching public procedures become exports.
     includeProcs*: seq[NativeProcSelector]
+    ## Ordinary exported Nim templates to project through their public facades.
+    includeTemplates*: seq[NativeProcSelector]
     ## Public procedures removed from the native export surface.
     excludeProcs*: seq[NativeProcSelector]
     ## Raise an error when an inclusion or exclusion matches no public procedure.
@@ -93,6 +95,10 @@ func includeProc*(
   NativeProcSelector(
     source: source.replace('\\', '/'), name: name, typeArgs: typeArgs, paramTypes: paramTypes
   )
+
+func includeTemplate*(name: string, source = ""): NativeProcSelector =
+  ## Selects ordinary exported templates by declaring source and Nim name.
+  includeProc(name, source)
 
 func importType*(name, module: string, exported = true, source = "", subclassable = false): NativeTypeImport =
   ## Selects a generated type to reuse from an imported Nim module.
@@ -173,6 +179,10 @@ proc validateNativeExportConfig*(config: NativeExportConfig) =
     selector.validateSelector("native export exclusion")
   for selector in config.includeProcs:
     selector.validateSelector("native export inclusion")
+  for selector in config.includeTemplates:
+    selector.validateSelector("native template inclusion")
+    if selector.typeArgs.len != 0 or selector.paramTypes.isSome:
+      fail("native template inclusion accepts only source and name")
   for selector in config.excludeDeclarations:
     validateSelector(includeProc(selector.name, selector.source), "native declaration exclusion")
     if selector.bindingModule.len > 0 and selector.bindingModule.normalize notin paths:
@@ -200,12 +210,14 @@ proc initNativeExportConfig*(
     bindingModules: openArray[NativeBindingModule] = [],
     defaultImports: openArray[NativeDefaultImport] = [],
     excludeDeclarations: openArray[NativeDeclarationSelector] = [],
+    includeTemplates: openArray[NativeProcSelector] = [],
 ): NativeExportConfig =
   ## Creates a validated native export configuration.
   result.bindingModules = @bindingModules
   result.excludeDeclarations = @excludeDeclarations
   result.excludeProcs = @excludeProcs
   result.includeProcs = @includeProcs
+  result.includeTemplates = @includeTemplates
   result.requireMatches = requireMatches
   result.typeImports = @typeImports
   result.defaultImports = @defaultImports
@@ -268,7 +280,10 @@ proc parseTypeList(node: JsonNode, description: string): seq[string] =
 proc parseSelector(node: JsonNode, field: string, index: int): NativeProcSelector =
   let description = field & "[" & $index & "]"
   node.requireObject(description)
-  node.rejectUnknownFields(["source", "name", "typeArgs", "paramTypes"], description)
+  if field == "includeTemplates":
+    node.rejectUnknownFields(["source", "name"], description)
+  else:
+    node.rejectUnknownFields(["source", "name", "typeArgs", "paramTypes"], description)
   if not node.hasKey("name") or node["name"].kind != JString:
     fail(description & ".name must be a string")
   if node.hasKey("source") and node["source"].kind != JString:
@@ -286,6 +301,14 @@ proc parseSelector(node: JsonNode, field: string, index: int): NativeProcSelecto
   if node.hasKey("paramTypes"):
     result.paramTypes =
       some(parseTypeList(node["paramTypes"], description & ".paramTypes"))
+
+proc parseSelectors(root: JsonNode, field: string): seq[NativeProcSelector] =
+  if root.hasKey(field):
+    let items = root[field]
+    if items.kind != JArray:
+      fail("native export config " & field & " must be an array")
+    for item in items.items:
+      result.add parseSelector(item, field, result.len)
 
 proc parseTypeImport(node: JsonNode, index: int): NativeTypeImport =
   let description = "typeImports[" & $index & "]"
@@ -320,25 +343,9 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
   root.requireObject("native export config")
   root.rejectUnknownFields(
     ["includeProcs", "excludeProcs", "requireMatches", "typeImports", "opaqueTypes",
-      "bindingModules", "defaultImports", "excludeDeclarations"],
+      "bindingModules", "defaultImports", "excludeDeclarations", "includeTemplates"],
     "native export config",
   )
-
-  var includeSelectors: seq[NativeProcSelector]
-  if root.hasKey("includeProcs"):
-    let items = root["includeProcs"]
-    if items.kind != JArray:
-      fail("native export config includeProcs must be an array")
-    for item in items.items:
-      includeSelectors.add parseSelector(item, "includeProcs", includeSelectors.len)
-
-  var selectors: seq[NativeProcSelector]
-  if root.hasKey("excludeProcs"):
-    let items = root["excludeProcs"]
-    if items.kind != JArray:
-      fail("native export config excludeProcs must be an array")
-    for item in items.items:
-      selectors.add parseSelector(item, "excludeProcs", selectors.len)
 
   var requireMatches = true
   if root.hasKey("requireMatches"):
@@ -417,7 +424,8 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
       bindingModules.add header
 
   result = initNativeExportConfig(
-    selectors, requireMatches, includeSelectors, typeImports, opaqueTypes,
+    root.parseSelectors("excludeProcs"), requireMatches, root.parseSelectors("includeProcs"),
+    typeImports, opaqueTypes,
     bindingModules = bindingModules, defaultImports = defaultImports,
-    excludeDeclarations = declarationSelectors
+    excludeDeclarations = declarationSelectors, includeTemplates = root.parseSelectors("includeTemplates")
   )
