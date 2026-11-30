@@ -1,4 +1,4 @@
-import sframe/amd64_walk
+import binny/sframe/stackwalk
 
 ## NOTE: requires binutils 2.44+ (?)
 ##

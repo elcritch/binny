@@ -1,4 +1,4 @@
-import sframe/stacktrace_override
+import binny/sframe/stacktrace_override
 import system/stacktraces
 import std/[strformat, strutils]
 

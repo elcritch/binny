@@ -425,7 +425,7 @@ Binny also contains lower-level binary inspection and stack-walking modules:
   (`binny/dwarf`, a work in progress).
 - SFrame types, encoding, decoding and stack walking, with AMD64 and AArch64
   coverage (`binny/sframe`), plus a DWARF-to-SFrame converter. Runnable
-  stack-walking demos live in `examples`.
+  stack-walking demos live in [examples/stack_frames](examples/stack_frames).
 - Nim symbol demangling (`binny/demangler`).
 
 ## Build and test

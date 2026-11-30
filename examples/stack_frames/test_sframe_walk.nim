@@ -1,4 +1,4 @@
-import sframe/amd64_walk
+import binny/sframe/stackwalk
 import std/[strformat, strutils]
 
 var depthSink {.volatile.}: int
