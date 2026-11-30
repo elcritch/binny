@@ -895,6 +895,10 @@ proc renderDefault*(
         else: name & "(" & children[0] & ")"
   of ndSet:
     result = "{" & children.join(", ") & "}"
+  of ndConstruct:
+    let name = knownTypeExpression(expr.typeSymbol, names)
+    if name.len > 0:
+      result = name & "()"
   of ndImport:
     result = context.imports.defaultAlias(expr.importModule, "binnyDefaultImport") &
       "." & nimIdentifier(expr.value)

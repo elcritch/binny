@@ -1302,6 +1302,20 @@ proc readDefaultExpr(
   of "bracket":
     if not parts.hasMore:
       result = NativeDefault(kind: ndLiteral, value: "[]")
+  of "prefix":
+    if parts.hasMore and parts.kind == Symbol and
+        symbolModule(parts.symName) == context.systemModule and
+        symbolBase(parts.symName) == "@":
+      parts.skip
+      if parts.tagIs("bracket"):
+        let elements = readDefaultExpr(parts, context, layouts)
+        if not elements.isNil:
+          result = NativeDefault(kind: ndLiteral, value: "@[]")
+  of "objconstr":
+    if typeSymbol.len > 0 and parts.hasMore and parts.kind == Symbol:
+      parts.skip
+      if not parts.hasMore:
+        result = NativeDefault(kind: ndConstruct, typeSymbol: typeSymbol)
   of "curly":
     result = NativeDefault(kind: ndSet)
     while parts.hasMore:
@@ -1317,7 +1331,7 @@ proc readDefaultExpr(
     let source = readDefaultExpr(parts, context, layouts)
     if source.isNil:
       return
-    if source.kind == ndLiteral and source.value in ["nil", "[]"]:
+    if source.kind == ndLiteral and source.value in ["nil", "[]", "@[]"]:
       result = source # These use the surrounding parameter's type.
     elif typeOrdinal(typeSymbol) in [ord(tyOpenArray), ord(tyVarargs)]:
       result = source # Open arrays have no explicit conversion syntax.

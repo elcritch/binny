@@ -86,6 +86,12 @@ proc roundtripAlias*(child: ChildAlias): ChildAlias = child
 proc roundtripAliases*(children: seq[FinalAlias]): seq[FinalAlias] = children
 proc labelCount*(x: Base): int = x.labels.len
 proc hasFlag*(x: Base, flag: flags.Flag): bool = flag in x.flags
+
+type DefaultOptions* = object
+  count*: int
+
+proc defaultInputCount*(options = DefaultOptions(), input: seq[string] = @[]): int =
+  options.count + input.len
 """)
 
   # `Base` becomes a stand-in. Its module is inferred, and its public
@@ -129,6 +135,11 @@ block aliasOfInferredStandIn:
   doAssert roundtripAlias(child).data == "alias"
   doAssert roundtripAliases(@[child])[0].data == "alias"
   doAssert hasFlag(child, flagA)
+
+block emptyDefaults:
+  doAssert defaultInputCount() == 0
+  doAssert defaultInputCount(input = @["one"]) == 1
+  doAssert defaultInputCount(DefaultOptions(count: 2)) == 2
 """)
   discard run(@[
     compiler, "c", "-r", "--mm:arc", "-d:useMalloc", "--noNimblePath",
