@@ -262,6 +262,31 @@ proc signatureTypes(evidence: GenericEvidence, declaration: Cursor): seq[string]
     return
   result = evidence.formalSignatureTypes(descriptor.findChildTag("formalparams"))
 
+proc returnTypeNominals*(evidence: GenericEvidence, declaration: Cursor): seq[string] =
+  ## Named identities of the direct return type, following aliases and generic
+  ## instances without inspecting their arguments or implementation fields.
+  let signature = evidence.signatureTypes(declaration)
+  if signature.len == 0:
+    return
+  var symbol = signature[0]
+  var visited: HashSet[string]
+  while symbol in evidence.types and symbol notin visited:
+    visited.incl symbol
+    let typ = evidence.types[symbol]
+    if typ.nominal.len > 0 and typ.nominal notin result:
+      result.add typ.nominal
+    case typ.kind
+    of tyGenericInst, tyGenericInvocation:
+      if typ.sons.len == 0:
+        return
+      symbol = typ.sons[0]
+    of tyAlias:
+      if typ.sons.len == 0:
+        return
+      symbol = typ.sons[^1]
+    else:
+      return
+
 proc privateSignatureType*(evidence: GenericEvidence, declaration: Cursor): string =
   ## Finds a private nominal type callers would need to spell in a signature.
   ## Public declarations hide their storage; generic instances expose arguments,
@@ -363,20 +388,20 @@ proc overloadParameterTypesImpl(evidence: GenericEvidence, declaration: Cursor,
     result.add evidence.typeExpression(types[index], sources, visiting, allowPrivateNominals)
 
 proc specializationArgumentsImpl(evidence: GenericEvidence, origin, instance: Cursor,
-    sources: var seq[string]): seq[string]
+    sources: var seq[string], allowPrivateNominals: bool): seq[string]
 
 proc specializationArguments*(evidence: GenericEvidence, origin, instance: Cursor,
-    sources: var seq[string]): seq[string] =
+    sources: var seq[string], allowPrivateNominals = false): seq[string] =
   withRoutineContext(instance):
-    result = evidence.specializationArgumentsImpl(origin, instance, sources)
+    result = evidence.specializationArgumentsImpl(origin, instance, sources, allowPrivateNominals)
 
 proc specializationArgumentsImpl(evidence: GenericEvidence, origin, instance: Cursor,
-    sources: var seq[string]): seq[string] =
+    sources: var seq[string], allowPrivateNominals: bool): seq[string] =
   let instance_symbol = instance.findChildKind(SymbolDef).symName
   if instance_symbol in evidence.offers:
     for argument in evidence.offers[instance_symbol]:
       var visiting = initHashSet[string]()
-      result.add evidence.typeExpression(argument, sources, visiting)
+      result.add evidence.typeExpression(argument, sources, visiting, allowPrivateNominals)
     return
   let parameters = evidence.genericParameters(origin)
   var parameter_set = initHashSet[string]()
@@ -396,7 +421,7 @@ proc specializationArgumentsImpl(evidence: GenericEvidence, origin, instance: Cu
         $evidence.types.getOrDefault(origin.declarationType).sons & " -> " &
         $evidence.types.getOrDefault(instance.declarationType).sons)
     var visiting = initHashSet[string]()
-    result.add evidence.typeExpression(bindings[parameter], sources, visiting)
+    result.add evidence.typeExpression(bindings[parameter], sources, visiting, allowPrivateNominals)
   if result.len == 0:
     fail("compiler did not preserve generic parameters for exported instance")
 

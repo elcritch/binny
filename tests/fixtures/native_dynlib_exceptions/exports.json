@@ -21,5 +21,6 @@
   "defaultImports": [
     {"name": "initDuration", "source": "$pkg/times.nim", "module": "std/times"}
   ],
+  "excludeReturnTypes": [{"source": "producer.nim", "name": "GeneratedCall"}],
   "requireMatches": true
 }

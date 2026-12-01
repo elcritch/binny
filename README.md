@@ -177,6 +177,7 @@ Everything below lives in the JSON file passed as `exportConfigPath`.
 | Key | Purpose |
 | --- | --- |
 | `includeProcs`, `excludeProcs` | Select public procedures. |
+| `excludeReturnTypes` | Skip named return types in broad procedure selections. |
 | `requireMatches` | Fail on selectors that match nothing (on by default). |
 | `typeImports` | Reuse types from modules consumers compile, or make bases subclassable. |
 | `opaqueTypes` | Keep records private behind handles. |
@@ -214,6 +215,26 @@ the producer realizes. Instances with a `typedesc` parameter stay in the
 library, because that parameter exists only at compile time.
 Name globs without `typeArgs` or `paramTypes` skip generic instances whose type
 arguments cannot be named publicly; explicit selections still report an error.
+
+`excludeReturnTypes` skips routines returning a named type, including every
+instance of a generic type. This is useful for DSL-generated routines whose
+client declarations are already projected through `bindingModules`. For example,
+Sigils consumes `{.signal.}` during expansion, so filter its generated call type:
+
+```json
+{
+  "excludeReturnTypes": [
+    {"source": "$pkg/sigils/agents.nim", "name": "SigilLocalCall"}
+  ]
+}
+```
+
+Each entry requires an exact, unqualified type `name`; optional `source` uses the
+same path rules and globs as procedure selectors. Aliases are followed, but type
+arguments and record fields are not searched. This applies to name globs without
+`typeArgs`/`paramTypes`, and to the default selection of all procedures. An explicit
+selection of a matching routine reports an `excludeReturnTypes` error; remove the
+type exclusion to attempt a native export. Unused return-type filters are allowed.
 
 ### Share types with consumers
 

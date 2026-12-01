@@ -286,6 +286,9 @@ proc selectedOnlyByNamePattern(
     name = semanticName(routine.nifSymbol)
   for selector in exportConfig.includeProcs:
     if selector.matchesNativeSourcePaths(candidates, name) and
+        (selector.typeArgs.len == 0 or routine.genericArgumentSelectors.len == 0 or
+         selector.typeArgs == routine.genericArgumentSelectors or
+         selector.typeArgs == routine.genericCompilerArgumentSelectors) and
         (selector.paramTypes.isNone or
          matchesParameters(routine.nifSymbol, selector.paramTypes.get)):
       if '*' notin selector.name or selector.typeArgs.len > 0 or
@@ -1036,6 +1039,23 @@ proc publicRoutineSymbols*(
         var module = bif.load(path)
         evidence.addModule(module, bifModuleSuffix(path), module.readModuleSource())
 
+  var return_type_exclusions: Table[string, string]
+  proc excludedReturnType(declaration: Cursor): string =
+    if exportConfig.excludeReturnTypes.len == 0:
+      return
+    loadEvidence()
+    for nominal in evidence.returnTypeNominals(declaration):
+      if nominal notin return_type_exclusions:
+        let source = evidence.sources.getOrDefault(nominal.semanticModule)
+        var excluded = ""
+        for selector in exportConfig.excludeReturnTypes:
+          if includeProc(selector.name, selector.source).matchesNativeSource(
+              source, sourceRoot, compilerPaths, nominal.semanticName):
+            excluded = nominal.semanticName & " (" & source & ")"
+        return_type_exclusions[nominal] = excluded
+      if return_type_exclusions[nominal].len > 0:
+        return return_type_exclusions[nominal]
+
   type TypeSpelling = tuple[relative, package: string]
   var source_spellings: Table[string, TypeSpelling]
   proc selectorSpelling(expression: string, sources: openArray[string]): TypeSpelling =
@@ -1194,27 +1214,35 @@ proc publicRoutineSymbols*(
         var routine: NativeExportSymbol
         for candidate in generic_instances:
           if candidate.nifSymbol == instance.symbol: routine = candidate
-        try:
-          routine.genericArguments = evidence.specializationArguments(
-            evidence.originDeclaration(instance.origin), instance.declaration,
-            routine.genericSources)
-        except GenericExportError:
-          # A name pattern selects the specializations consumers can spell.
-          # The producer may also instantiate the routine with private types.
-          if routine.selectedOnlyByNamePattern(
-              sourceRoot, compilerPaths, exportConfig, matchesParameters):
-            continue
-          raise
-        routine.genericSignature = routine.nifSymbol.semanticName &
-          evidence.signatureKey(instance.declaration)
-        for argument in routine.genericArguments:
-          let spelling = selectorSpelling(argument, routine.genericSources)
-          routine.genericArgumentSelectors.add spelling.relative
-          routine.genericCompilerArgumentSelectors.add spelling.package
-        let key = routine.genericOrigin & "\x1f" & routine.genericArguments.join("\x1f")
-        if key notin seen:
-          seen.incl key
+        if excludedReturnType(instance.declaration).len > 0 and
+            (exportConfig.includeProcs.len == 0 or routine.selectedOnlyByNamePattern(
+              sourceRoot, compilerPaths, exportConfig, matchesParameters)):
+          # Keep the match until final selection, without requiring consumers
+          # to spell arguments of a return type they deliberately excluded.
           result.add routine
+        else:
+          try:
+            routine.genericArguments = evidence.specializationArguments(
+              evidence.originDeclaration(instance.origin), instance.declaration,
+              routine.genericSources,
+              allowPrivateNominals = excludedReturnType(instance.declaration).len > 0)
+          except GenericExportError:
+            # A name pattern selects the specializations consumers can spell.
+            # The producer may also instantiate the routine with private types.
+            if routine.selectedOnlyByNamePattern(
+                sourceRoot, compilerPaths, exportConfig, matchesParameters):
+              continue
+            raise
+          routine.genericSignature = routine.nifSymbol.semanticName &
+            evidence.signatureKey(instance.declaration)
+          for argument in routine.genericArguments:
+            let spelling = selectorSpelling(argument, routine.genericSources)
+            routine.genericArgumentSelectors.add spelling.relative
+            routine.genericCompilerArgumentSelectors.add spelling.package
+          let key = routine.genericOrigin & "\x1f" & routine.genericArguments.join("\x1f")
+          if key notin seen:
+            seen.incl key
+            result.add routine
   # A macro can give multiple generated overloads both the same name position
   # and the same expansion site. Ask the compiler to compare their formal types.
   type RoutineLocation = tuple
@@ -1247,6 +1275,24 @@ proc publicRoutineSymbols*(
   result = applyExportConfig(
     result, sourceRoot, compilerPaths, exportConfig, matchesParameters, matched_exclusions
   )
+  if exportConfig.excludeReturnTypes.len > 0:
+    loadEvidence()
+    var eligible: seq[NativeExportSymbol]
+    for routine in result:
+      let declaration =
+        if routine.nifSymbol in concrete_declarations:
+          concrete_declarations[routine.nifSymbol]
+        else:
+          evidence.originDeclaration(routine.nifSymbol)
+      let excluded = excludedReturnType(declaration)
+      if excluded.len == 0:
+        eligible.add routine
+      elif exportConfig.includeProcs.len > 0 and not routine.selectedOnlyByNamePattern(
+          sourceRoot, compilerPaths, exportConfig, matchesParameters):
+        fail("routine " & routine.nifSymbol.semanticName & " (" & routine.sourcePath &
+          ") returns " & excluded & ", excluded by excludeReturnTypes; remove the " &
+          "return type exclusion to export this routine explicitly")
+    result = eligible
   var callable: seq[NativeExportSymbol]
   for routine in result:
     if not routine.borrowedRoutine:

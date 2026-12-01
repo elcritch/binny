@@ -141,3 +141,36 @@ type LocalHandle* = ptr object of ExternalBase
   token*: int
 
 proc localHandleValue*(value: LocalHandle): LocalHandle = value
+
+type
+  GeneratedCall*[T] = object
+    args*: T
+  OrdinaryCall* = object
+    args*: int
+  GeneratedAlias* = GeneratedCall[int]
+
+macro generatedCall(declaration: untyped): untyped =
+  # Like a signal pragma, expansion consumes the marker and returns a call value.
+  result = declaration.copyNimTree()
+  if declaration[3].len == 1:
+    result[3][0] = newTree(nnkBracketExpr, bindSym"GeneratedCall", newTree(nnkTupleTy))
+    result[6] = quote do:
+      discard
+  else:
+    result[3][0] = newTree(nnkBracketExpr, bindSym"GeneratedCall", ident"int")
+    let value = declaration[3][1][0]
+    result[6] = quote do:
+      result.args = `value`
+
+proc markedCall*(value: int) {.generatedCall.}
+proc markedCall*(value: int, offset: int) {.generatedCall.}
+proc markedEmptyCall*() {.generatedCall.}
+discard markedCall(1)
+
+proc aliasedCall*(): GeneratedAlias = GeneratedAlias(args: 1)
+
+proc genericCall*[T](value: T): GeneratedCall[T] = GeneratedCall[T](args: value)
+discard genericCall(1)
+discard genericCall(HiddenIndex(1))
+
+proc ordinaryCall*(): OrdinaryCall = OrdinaryCall(args: 1)

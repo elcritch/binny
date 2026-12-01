@@ -68,6 +68,46 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
       writeFile(selectorConfig, $config)
       discard run(selectorArguments)
 
+      block excluded_return_types:
+        for selector in [
+            %*{"source": "producer.nim", "name": "markedCall"},
+            %*{"source": "producer.nim", "name": "markedEmptyCall"},
+            %*{"source": "producer.nim", "name": "marked*", "paramTypes": ["int"]},
+            %*{"source": "producer.nim", "name": "generic*", "typeArgs": ["int"]},
+            %*{"source": "producer.nim", "name": "genericCall",
+               "typeArgs": ["producer.nim:HiddenIndex"]}]:
+          let config = parseFile(temporary / "exports.json")
+          config["includeProcs"].add selector
+          writeFile(selectorConfig, $config)
+          let rejected = execCmdEx(command(selectorArguments))
+          doAssert rejected.exitCode != 0, rejected.output
+          doAssert "excluded by excludeReturnTypes" in rejected.output, rejected.output
+          doAssert "GeneratedCall" in rejected.output, rejected.output
+
+        # A nonmatching exact overload leaves the broad name glob filtered.
+        let config = parseFile(temporary / "exports.json")
+        config["includeProcs"].add %*{
+          "source": "producer.nim", "name": "markedCall", "paramTypes": ["string"]}
+        config["requireMatches"] = %false
+        writeFile(selectorConfig, $config)
+        discard run(selectorArguments)
+        doAssert "proc markedCall*" notin readFile(temporary / "selector_abi.nim")
+
+        # Removing the return-type filter lets an ABI-compatible explicit
+        # selection work. The custom pragma itself is consumed by the macro.
+        config.delete("excludeReturnTypes")
+        config["includeProcs"] = %*[
+          {"source": "producer.nim", "name": "markedCall", "paramTypes": ["int"]}]
+        writeFile(selectorConfig, $config)
+        discard run(selectorArguments)
+        doAssert "proc markedCall*" in readFile(temporary / "selector_abi.nim")
+
+        # Match the type's source as well as its name.
+        config["excludeReturnTypes"] = %*[
+          {"source": "other.nim", "name": "GeneratedCall"}]
+        writeFile(selectorConfig, $config)
+        discard run(selectorArguments)
+
       block explicit_borrowing:
         let config = parseFile(temporary / "exports.json")
         config["includeProcs"].add %*{"source": "producer.nim", "name": "+"}
@@ -129,6 +169,11 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     doAssert generated.count("proc sharedValue*") == 4
     doAssert "HiddenValue" notin generated
     doAssert "HiddenIndex" notin generated
+    doAssert "proc markedCall*" notin generated
+    doAssert "proc markedEmptyCall*" notin generated
+    doAssert "proc genericCall*" notin generated
+    doAssert "proc aliasedCall*" notin generated
+    doAssert "proc ordinaryCall*" in generated
     doAssert "proc producerOnly*(value: LocalIndex)" notin generated
     for typ in ["BorrowedIndex", "LocalIndex"]:
       doAssert "proc `==`*(a: " & typ & "; b: " & typ & "): bool {.borrow.}" in generated

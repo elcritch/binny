@@ -59,6 +59,11 @@ type
     ## bindingModule applies across the generated public interfaces.
     name*, source*, bindingModule*: string
 
+  NativeReturnTypeSelector* = object
+    ## Named return type to omit from broad routine selections, including
+    ## instances of a generic type. ``source`` accepts the usual source globs.
+    name*, source*: string
+
   NativeExportConfig* = object
     bindingModules*: seq[NativeBindingModule]
     excludeDeclarations*: seq[NativeDeclarationSelector]
@@ -70,6 +75,9 @@ type
     includeIterators*: seq[NativeProcSelector]
     ## Public procedures removed from the native export surface.
     excludeProcs*: seq[NativeProcSelector]
+    excludeReturnTypes*: seq[NativeReturnTypeSelector]
+      ## Skip matching return types for name globs without signature filters.
+      ## Explicit routine selections report an exclusion error.
     ## Raise an error when an inclusion or exclusion matches no public procedure.
     requireMatches*: bool
     ## Types that generated bindings should import instead of redeclaring.
@@ -155,6 +163,10 @@ func excludeDeclaration*(name: string, source = "", bindingModule = ""):
     name: name, source: source.replace('\\', '/'), bindingModule: bindingModule
   )
 
+func excludeReturnType*(name: string, source = ""): NativeReturnTypeSelector =
+  ## Excludes a named return type (all instances when generic) from name globs.
+  NativeReturnTypeSelector(name: name, source: source.replace('\\', '/'))
+
 proc validateSelector(selector: NativeProcSelector, description: string) =
   if selector.name.len == 0:
     fail(description & " has an empty procedure name")
@@ -218,6 +230,10 @@ proc validateNativeExportConfig*(config: NativeExportConfig) =
     selector.validateSelector("native export exclusion")
   for selector in config.includeProcs:
     selector.validateSelector("native export inclusion")
+  for selector in config.excludeReturnTypes:
+    if selector.name.len == 0 or not selector.name.allCharsInSet(IdentChars) or
+        selector.name[0] notin Letters + {'_'} or selector.source.isAbsolute:
+      fail("invalid native return type exclusion: " & selector.name)
   for (kind, selectors) in [("template", config.includeTemplates), ("iterator", config.includeIterators)]:
     for selector in selectors:
       let description = "native " & kind & " inclusion"
@@ -253,6 +269,7 @@ proc initNativeExportConfig*(
     excludeDeclarations: openArray[NativeDeclarationSelector] = [],
     includeTemplates: openArray[NativeProcSelector] = [],
     includeIterators: openArray[NativeProcSelector] = [],
+    excludeReturnTypes: openArray[NativeReturnTypeSelector] = [],
 ): NativeExportConfig =
   ## Creates a validated native export configuration.
   result.bindingModules = @bindingModules
@@ -261,6 +278,7 @@ proc initNativeExportConfig*(
   result.includeProcs = @includeProcs
   result.includeTemplates = @includeTemplates
   result.includeIterators = @includeIterators
+  result.excludeReturnTypes = @excludeReturnTypes
   result.requireMatches = requireMatches
   result.typeImports = @typeImports
   result.defaultImports = @defaultImports
@@ -389,7 +407,8 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
   root.requireObject("native export config")
   root.rejectUnknownFields(
     ["includeProcs", "excludeProcs", "requireMatches", "typeImports", "opaqueTypes",
-      "bindingModules", "defaultImports", "excludeDeclarations", "includeTemplates", "includeIterators", "clientSources"],
+      "bindingModules", "defaultImports", "excludeDeclarations", "includeTemplates", "includeIterators", "clientSources",
+      "excludeReturnTypes"],
     "native export config",
   )
 
@@ -400,6 +419,21 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
     requireMatches = root["requireMatches"].getBool
 
   var declarationSelectors: seq[NativeDeclarationSelector]
+  var returnTypeSelectors: seq[NativeReturnTypeSelector]
+  if root.hasKey("excludeReturnTypes"):
+    let items = root["excludeReturnTypes"]
+    if items.kind != JArray:
+      fail("native export config excludeReturnTypes must be an array")
+    for item in items:
+      let description = "excludeReturnTypes[" & $returnTypeSelectors.len & "]"
+      item.requireObject(description)
+      item.rejectUnknownFields(["name", "source"], description)
+      if not item.hasKey("name") or item["name"].kind != JString:
+        fail(description & ".name must be a string")
+      if item.hasKey("source") and item["source"].kind != JString:
+        fail(description & ".source must be a string")
+      returnTypeSelectors.add excludeReturnType(
+        item["name"].getStr, item.getOrDefault("source").getStr)
   if root.hasKey("excludeDeclarations"):
     let items = root["excludeDeclarations"]
     if items.kind != JArray:
@@ -487,5 +521,6 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
     typeImports, opaqueTypes,
     bindingModules = bindingModules, defaultImports = defaultImports,
     excludeDeclarations = declarationSelectors, includeTemplates = root.parseSelectors("includeTemplates"),
-    includeIterators = root.parseSelectors("includeIterators")
+    includeIterators = root.parseSelectors("includeIterators"),
+    excludeReturnTypes = returnTypeSelectors,
   )

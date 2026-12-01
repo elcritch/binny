@@ -33,6 +33,7 @@ block bif_config_accepts_export_config:
       includeProcs = [includeProc("public*")],
       typeImports = [importType("Rect", "bumpy")],
       opaqueTypes = [opaqueType("Renderer", "renderer.nim")],
+      excludeReturnTypes = [excludeReturnType("Call", "calls.nim")],
     )
     config = initBifNativeBindingsConfig(
       "src/producer.nim",
@@ -45,6 +46,7 @@ block bif_config_accepts_export_config:
   doAssert config.exportConfig.typeImports == exportConfig.typeImports
   doAssert config.exportConfig.typeImports[0].exported
   doAssert config.exportConfig.opaqueTypes == exportConfig.opaqueTypes
+  doAssert config.exportConfig.excludeReturnTypes == exportConfig.excludeReturnTypes
   doAssert config.exportConfig.requireMatches
 
 block native_export_config_can_forbid_exceptions:
@@ -87,6 +89,7 @@ block native_export_config_loads_json:
     {"source": "producer*.nim", "name": "ignored*"},
     {"name": "foo=", "paramTypes": []}
   ],
+  "excludeReturnTypes": [{"source": "$pkg/dsl/calls.nim", "name": "Call"}],
   "typeImports": [
     {"name": "Rect", "module": "bumpy", "export": false, "source": "../bumpy.nim"}
   ],
@@ -103,6 +106,7 @@ block native_export_config_loads_json:
   doAssert config.includeTemplates == @[includeTemplate("withFrame", "drawing.nim")]
   doAssert config.includeProcs.len == 2
   doAssert config.excludeProcs.len == 2
+  doAssert config.excludeReturnTypes == @[excludeReturnType("Call", "$pkg/dsl/calls.nim")]
   doAssert not config.requireMatches
   doAssert config.includeProcs[0].matches("bindings/producer.nim", "render")
   doAssert config.includeProcs[0].paramTypes.isNone
@@ -125,6 +129,20 @@ block native_export_config_rejects_malformed_parameter_types:
     writeFile(configPath, """{"includeProcs":[{"name":"render","paramTypes":""" & value & "}]}")
     doAssertRaises NativeExportConfigError:
       discard loadNativeExportConfig(configPath)
+
+block native_export_config_rejects_malformed_return_types:
+  let (file, path) = createTempFile("binny-return-type-selector-", ".json")
+  file.close()
+  defer: removeFile(path)
+  for payload in ["null", "[1]", "[{}]", "[{\"name\":1}]",
+      "[{\"name\":\"Call\",\"source\":1}]",
+      "[{\"name\":\"Call\",\"typeArgs\":[]}]", "[{\"name\":\"*\"}]"]:
+    writeFile(path, "{\"excludeReturnTypes\":" & payload & "}")
+    doAssertRaises NativeExportConfigError:
+      discard loadNativeExportConfig(path)
+  for name in ["", "*", "a.Call", "`Call`"]:
+    doAssertRaises NativeExportConfigError:
+      discard initNativeExportConfig(excludeReturnTypes = [excludeReturnType(name)])
 
 block template_selectors_reject_unsupported_signature_filters:
   let (file, path) = createTempFile("binny-template-selector-", ".json")
