@@ -188,6 +188,14 @@ Everything below lives in the JSON file passed as `exportConfigPath`.
 ### Choose what to export
 
 Every public procedure becomes an export unless `includeProcs` narrows the set.
+
+Borrowed procedures backed by Nim's implicit system routines become local
+`{.borrow.}` declarations in the bindings when their signature types are public
+and concrete. This includes distinct-type operators such as `==`, `$`, and `+`,
+using either generated types or `typeImports`; they need no dylib symbol.
+Borrowing that needs private or opaque types, or a target outside the implicit
+system scope, is skipped by name wildcards and rejected for explicit selections.
+
 `excludeProcs` removes entries:
 
 ```json

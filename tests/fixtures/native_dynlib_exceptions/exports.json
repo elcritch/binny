@@ -10,6 +10,7 @@
     }
   ],
   "typeImports": [
+    {"name": "BorrowedIndex", "module": "portable/types", "source": "$pkg/portable/types.nim"},
     {"name": "Duration", "module": "std/times"},
     {
       "name": "ExternalValue",

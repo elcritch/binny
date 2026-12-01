@@ -1,6 +1,17 @@
 import std/assertions
 import exceptions_abi
 
+block borrowed_operators:
+  doAssert BorrowedIndex(2) == BorrowedIndex(2)
+  doAssert not (BorrowedIndex(2) == BorrowedIndex(3))
+  doAssert $(BorrowedIndex(2) + BorrowedIndex(3)) == "5"
+  doAssert LocalIndex(4) == LocalIndex(4)
+  doAssert $(LocalIndex(4) + LocalIndex(5)) == "9"
+  doAssert ExternalValue(amount: 2) == ExternalValue(amount: 2)
+  doAssert producerOnly(5) == 105
+  doAssert RangeIndex(6) == RangeIndex(6)
+  doAssert $RangeIndex(6) == "6"
+
 doAssert doubleValue(21) == 42
 doAssert maybeText(false) == "text ok"
 doAssert externalDouble(6) == 12

@@ -308,6 +308,15 @@ proc overloadParameterTypes*(evidence: GenericEvidence, declaration: Cursor,
   withRoutineContext(declaration):
     result = evidence.overloadParameterTypesImpl(declaration, sources)
 
+proc routineSignatureTypes*(evidence: GenericEvidence, declaration: Cursor,
+    sources: var seq[string]): seq[string] =
+  ## Spells the return and parameter types, requiring public nominal declarations.
+  withRoutineContext(declaration):
+    for symbol in evidence.signatureTypes(declaration):
+      if symbol.len > 0:
+        var visiting = initHashSet[string]()
+        result.add evidence.typeExpression(symbol, sources, visiting)
+
 proc overloadParameterTypesImpl(evidence: GenericEvidence, declaration: Cursor,
     sources: var seq[string]): seq[string] =
   let types = evidence.signatureTypes(declaration)

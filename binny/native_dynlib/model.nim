@@ -144,6 +144,7 @@ type
     callConv*: string
     closureEnv*: bool
     iteratorRoutine*: bool
+    borrowedRoutine*: bool ## Local borrowing declaration, without a dylib symbol.
     varargs*: bool
     discardable*: bool
     mayRaise*: bool

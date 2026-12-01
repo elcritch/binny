@@ -11,6 +11,7 @@ type
   NativeBifError* = object of ValueError
 
   AbiProcEntry = object
+    borrowedRoutine: bool
     genericOrigin: string
     nifSymbol: string
     cSymbol: string
@@ -1411,6 +1412,7 @@ proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
   result.name = symbolBase(abi.nifSymbol)
   result.nifSymbol = abi.nifSymbol
   result.cSymbol = abi.cSymbol
+  result.borrowedRoutine = abi.borrowedRoutine
   result.returnLowering = abi.returnLowering
   result.callConv = "nimcall"
   result.mayRaise = abi.mayRaise
@@ -2079,6 +2081,7 @@ proc bifNativeDescription(
 
   for symbol in routines:
     result.procs.add AbiProcEntry(
+      borrowedRoutine: symbol.borrowedRoutine,
       genericOrigin: symbol.genericOrigin,
       nifSymbol: symbol.nifSymbol,
       cSymbol: symbol.cSymbol,
@@ -3137,7 +3140,9 @@ proc readBifNativeBindings*(
   let
     bifPath = findSemanticBif(nimcacheDir, sourcePath)
     initSymbol = nativeInitSymbol(libraryName, bifPath)
-    routineSymbols = publicRoutineSymbols(nimcacheDir, sourceRoot, exportConfig, sourcePath)
+    selectedRoutines = publicRoutineSymbols(
+      nimcacheDir, sourceRoot, exportConfig, sourcePath, includeBorrowed = true)
+    routineSymbols = selectedRoutines.filterIt(not it.borrowedRoutine)
     nativeHooks = nativeHookSymbols(nimcacheDir, sourceRoot)
   var allSymbols = routineSymbols
   var hookSymbolIndexes: seq[tuple[hookIndex: int, symbolIndex: int]]
@@ -3149,6 +3154,11 @@ proc readBifNativeBindings*(
       )
   let resolvedSymbols = resolveNativeSymbols(nimcacheDir, allSymbols)
   var routines = resolvedSymbols[0 ..< routineSymbols.len]
+  for routine in selectedRoutines:
+    if routine.borrowedRoutine:
+      var borrowed = routine
+      borrowed.mayRaise = false
+      routines.add borrowed
   var hooks = nativeHooks
   for (hookIndex, symbolIndex) in hookSymbolIndexes:
     hooks[hookIndex].cSymbol = resolvedSymbols[symbolIndex].cSymbol

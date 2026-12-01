@@ -3,6 +3,28 @@ import std/times as clock
 import std/macros
 import inline_instances
 
+proc `==`*(a, b: BorrowedIndex): bool {.borrow.}
+proc `$`*(value: BorrowedIndex): string {.borrow.}
+proc `+`*(a, b: BorrowedIndex): BorrowedIndex {.borrow.}
+
+type
+  LocalIndex* = distinct int
+  RangeIndex* = distinct Natural
+  HiddenIndex = distinct int
+
+proc `==`*(a, b: LocalIndex): bool {.borrow.}
+proc `$`*(value: LocalIndex): string {.borrow.}
+proc `+`*(a, b: LocalIndex): LocalIndex {.borrow.}
+proc `-`*(value: HiddenIndex): HiddenIndex {.borrow.}
+proc `==`*(a, b: RangeIndex): bool {.borrow.}
+proc `$`*(value: RangeIndex): string {.borrow.}
+
+# Rooting this ordinary overload must also ignore the borrowed overloads.
+proc `==`*(a, b: ExternalValue): bool = a.amount == b.amount
+
+proc producerOnly*(value: int): int = value + 100
+proc producerOnly*(value: LocalIndex): LocalIndex {.borrow.}
+
 macro sharedGenericOverloads(declaration: untyped): untyped =
   result = quote do:
     proc sharedValue*[T](value: T): int = int(value) + 10

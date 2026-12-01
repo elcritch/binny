@@ -1067,7 +1067,8 @@ proc generateRoutineDeclarations*(
   var context: DefaultRenderContext
   let allRoutines = if sharedApi.procs.len > 0: sharedApi else: api
   for routine in allRoutines.procs:
-    if not routine.mayRaise and not routine.iteratorRoutine and routine.returnTypeSymbol.len > 0:
+    if not routine.mayRaise and not routine.iteratorRoutine and not routine.borrowedRoutine and
+        routine.returnTypeSymbol.len > 0:
       context.eligibleRoutines[routine.nifSymbol] = routine
   let nilOverloads = explicitNilOverloads(allRoutines, names)
 
@@ -1109,7 +1110,9 @@ proc generateRoutineDeclarations*(
 
   for index, procInfo in api.procs:
     let returnDecl = returnDeclaration(procInfo, names)
-    if procInfo.iteratorRoutine:
+    if procInfo.borrowedRoutine:
+      discard # Borrowing declarations must be outside the pushed dynlib pragma.
+    elif procInfo.iteratorRoutine:
       let factory = "binnyIteratorFactory" & $index
       result.add "\nproc " & factory & "(): BinnyIterator" & $index &
         " {.importc: " & procInfo.cSymbol.escape & ".}\n"
@@ -1124,6 +1127,10 @@ proc generateRoutineDeclarations*(
         result.add ", discardable"
       result.add ".}\n"
   result.add "\n{.pop.}\n"
+  for procInfo in api.procs:
+    if procInfo.borrowedRoutine:
+      result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" &
+        params(procInfo, names) & ")" & returnDeclaration(procInfo, names) & " {.borrow.}\n"
   if hasRaisingProcs:
     result.add "\nproc binnyCheckPendingException() =\n"
     result.add "  let error = binnyTakePendingException()\n"

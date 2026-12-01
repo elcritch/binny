@@ -29,6 +29,7 @@ type
     cSymbol*: string
     mayRaise*: bool
     iteratorRoutine*: bool
+    borrowedRoutine*: bool ## Recreated in the consumer; has no native entry point.
     inlineRoutine: bool
     sourceLine, sourceColumn: int
     expansionLine, expansionColumn: int
@@ -1010,7 +1011,8 @@ proc rejectForbiddenExceptions(
     )
 
 proc publicRoutineSymbols*(
-    nimcacheDir, sourceRoot: string, exportConfig = NativeExportConfig(), mainSource = ""
+    nimcacheDir, sourceRoot: string, exportConfig = NativeExportConfig(), mainSource = "",
+    includeBorrowed = false,
 ): seq[NativeExportSymbol] =
   ## Returns public, runtime routine declarations owned by application modules.
   ##
@@ -1018,6 +1020,8 @@ proc publicRoutineSymbols*(
   ## and external dependencies in the same nimcache are deliberately excluded.
   ## ``mainSource`` bounds concrete generic instances to its semantic import
   ## graph. Prepared C builds retain this source in their build state.
+  ## ``includeBorrowed`` also returns consumer-side borrowing declarations;
+  ## they must never be rooted or resolved as native entry points.
   let root = normalizedAbsolutePath(sourceRoot)
   let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
   var paths: seq[string]
@@ -1094,12 +1098,14 @@ proc publicRoutineSymbols*(
               inlineRoutine = true
             typeParts.skip
         var implementation: Cursor
+        var borrowedRoutine = false
         var children = declaration.childCursor()
         while children.hasMore:
           if children.kind == TagLit and children.tagName in routineKinds and
               not children.findChildTag("ht").cursorIsNil:
             implementation = children
             let pragmas = children.findChildTag("pragma")
+            borrowedRoutine = not pragmas.cursorIsNil and pragmas.hasDescendantIdent("borrow")
             inlineRoutine = inlineRoutine or
               (not pragmas.cursorIsNil and pragmas.hasDescendantIdent("inline"))
           children.skip
@@ -1109,6 +1115,7 @@ proc publicRoutineSymbols*(
           backendNifSymbol: methodDispatcherSymbol(declaration),
           mayRaise: declaration.routineCanRaise,
           inlineRoutine: inlineRoutine,
+          borrowedRoutine: borrowedRoutine,
           iteratorRoutine: not declaration.findChildTag("iterator").cursorIsNil,
           sourceLine: int(position.line), sourceColumn: int(position.col),
           declarationFile: declaration.lineInfoFile,
@@ -1239,6 +1246,47 @@ proc publicRoutineSymbols*(
   result = applyExportConfig(
     result, sourceRoot, compilerPaths, exportConfig, matchesParameters, matched_exclusions
   )
+  var callable: seq[NativeExportSymbol]
+  for routine in result:
+    if routine.borrowedRoutine:
+      loadEvidence()
+      let declaration = evidence.originDeclaration(routine.nifSymbol)
+      try:
+        var sources: seq[string]
+        let signature = evidence.routineSignatureTypes(declaration, sources)
+        # Borrowing must resolve to the same implementation in the consumer.
+        # System operators (including dollars) are implicitly in scope there.
+        var target: Cursor
+        var child = declaration.childCursor()
+        while child.hasMore:
+          if child.kind == TagLit and child.tagName in routineKinds and
+              not child.findChildTag("ht").cursorIsNil:
+            target = child.findLastChildKind(Symbol)
+          child.skip
+        let target_source = if target.cursorIsNil: ""
+                            else: evidence.sources.getOrDefault(target.symName.semanticModule)
+        if not (target_source.replace('\\', '/').endsWith("/lib/system.nim") or
+            target_source.replace('\\', '/').endsWith("/lib/system/dollars.nim")):
+          fail("borrowed routine " & routine.nifSymbol.semanticName &
+            " requires a producer-side borrowing target unavailable to the consumer")
+        for opaque in exportConfig.opaqueTypes:
+          for identity, source in evidence.sources:
+            if includeProc(opaque.name, opaque.source).matchesNativeSource(
+                source, sourceRoot, compilerPaths, opaque.name):
+              let name = "binnyGenericModule_" & identity & ".`" & opaque.name & "`"
+              if signature.anyIt(name in it):
+                fail("borrowed routine " & routine.nifSymbol.semanticName &
+                  " requires the distinct declaration of opaque type " & opaque.name)
+        if includeBorrowed:
+          callable.add routine
+      except GenericExportError, NativeStaticLibError:
+        if exportConfig.includeProcs.len > 0 and not routine.selectedOnlyByNamePattern(
+            sourceRoot, compilerPaths, exportConfig, matchesParameters):
+          fail("cannot generate consumer borrowing for " & routine.nifSymbol.semanticName &
+            ": " & getCurrentExceptionMsg())
+    else:
+      callable.add routine
+  result = callable
   result.rejectForbiddenExceptions(sourceRoot, exportConfig)
   for routine in result.mitems:
     let generic_instance = routine.genericOrigin.len > 0
@@ -2035,7 +2083,8 @@ proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
       content.add "    if binnyOwnedBy(symbol, " & source.nimStringLiteral & ") and\n"
       content.add "        implementation.kind in {nnkProcDef, nnkFuncDef, " &
         "nnkMethodDef, nnkConverterDef} and\n"
-      content.add "        implementation[2].kind == nnkEmpty:\n"
+      content.add "        implementation[2].kind == nnkEmpty and\n"
+      content.add "        implementation[6].kind notin {nnkEmpty, nnkSym}:\n"
       content.add "      result.add newLetStmt(genSym(nskLet, " &
         "\"binnyRoot\"), symbol)\n"
       content.add "\n" & keepMacro & "()\n"
