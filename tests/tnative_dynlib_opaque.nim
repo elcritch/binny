@@ -43,8 +43,13 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
       @[source]
   )
   let generated = readFile(temporary / "opaque_abi.nim")
-  doAssert "import " notin generated
+  doAssert not generated.splitLines.anyIt(it.startsWith("import "))
   doAssert "graphics" notin generated
+  doAssert "PrivateWidget" notin generated
+  doAssert "proc privateWidget*" notin generated
+  doAssert "proc privateWidgets*" notin generated
+  doAssert "proc inspectPrivateWidget*" notin generated
+  doAssert generated.count("proc captionLength*") == 1
   let base =
     @[
       compiler,
@@ -73,6 +78,37 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
   doAssert rejected.exitCode != 0
   doAssert "ORC tracing is not supported" in rejected.output
   var config = loadNativeExportConfig(temporary / "exports.json")
+  for (name, kind) in [("privateWidget", "proc"), ("privateWidgets", "proc"),
+      ("inspectPrivateWidget", "proc"), ("captionLength", "method")]:
+    var explicit = config
+    explicit.includeProcs.add includeProc(name, "producer.nim")
+    try:
+      discard readBifNativeApi(cache, source.parentDir, source, "libopaque", explicit)
+      doAssert false, "explicit private signatures must be rejected"
+    except NativeStaticLibError as error:
+      doAssert "needs a public type declaration" in error.msg, error.msg
+      doAssert "PrivateWidget" in error.msg, error.msg
+      doAssert "required by " & kind & " " & name & " (producer.nim)" in error.msg,
+        error.msg
+  block explicit_private_parameter:
+    let path = temporary / "private-parameter.json"
+    let explicit = parseFile(temporary / "exports.json")
+    explicit["includeProcs"].add %*{
+      "source": "producer.nim", "name": "caption*",
+      "paramTypes": ["producer.nim:PrivateWidget"]}
+    writeFile(path, $explicit)
+    try:
+      discard readBifNativeApi(
+        cache, source.parentDir, source, "libopaque", loadNativeExportConfig(path))
+      doAssert false, "a parameter filter must not silently skip a private signature"
+    except NativeStaticLibError as error:
+      doAssert "needs a public type declaration" in error.msg, error.msg
+      doAssert "required by method captionLength (producer.nim)" in error.msg, error.msg
+    explicit["includeProcs"][^1]["paramTypes"] = %*["widgets.nim:Widget"]
+    writeFile(path, $explicit)
+    let api = readBifNativeApi(
+      cache, source.parentDir, source, "libopaque", loadNativeExportConfig(path))
+    doAssert api.procs.countIt(it.name == "captionLength") == 1
   block:
     var module_exports = config
     module_exports.bindingModules = @[

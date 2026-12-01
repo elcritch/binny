@@ -1,5 +1,6 @@
 import std/[assertions, json, os, osproc, sequtils, strutils, tempfiles]
 import binny/native_dynlib
+import binny/native_dynlib/staticlib
 
 proc run(arguments: openArray[string]): string =
   let command = quoteShellCommand(arguments)
@@ -30,6 +31,10 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
   when defined(release):
     flags.add "-d:release"
   discard run(@[compiler, "subtype", "--path:" & repo] & flags & @[source])
+  let generated = readFile(temporary / "subtypes_abi.nim")
+  doAssert "PrivateContentView" notin generated
+  doAssert "proc contentView*" notin generated
+  doAssert "proc number*" notin generated
   let base =
     @[
       compiler,
@@ -81,6 +86,17 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
       doAssert false, "a reconstructed Hidden would have the wrong runtime identity"
     except ValueError as error:
       doAssert "inherits from shared Base" in error.msg, error.msg
+      doAssert "proc makeHidden (producer.nim)" in error.msg, error.msg
+      doAssert "proc roundtripHidden (producer.nim)" in error.msg, error.msg
+  block explicit_private_signature:
+    var explicit = headers
+    explicit.exportConfig.includeProcs.add includeProc("contentView", "producer.nim")
+    try:
+      discard explicit.generateNativeBindings()
+      doAssert false, "explicit private signatures must be rejected"
+    except NativeStaticLibError as error:
+      doAssert "PrivateContentView" in error.msg, error.msg
+      doAssert "required by proc contentView (producer.nim)" in error.msg, error.msg
   doAssert headers.writeNativeBindings(temporary / "split_abi.nim")
   block shared_declaration_modules:
     # Projections exported through the same facades share one module, so a

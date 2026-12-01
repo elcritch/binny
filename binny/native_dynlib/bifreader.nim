@@ -1928,6 +1928,25 @@ proc collectReferencedLayoutDependencies(
     layout.record, layouts, requiredTypes, skipInternal, opaqueTypes
   )
 
+proc collectReferencedApiDependencies(
+    types: seq[NativeType], layouts: Table[string, AbiTypeEntry],
+    requiredTypes: var Table[string, bool],
+    skipInternal, opaqueTypes: Table[string, bool],
+) =
+  var previous_count = -1
+  while previous_count != requiredTypes.len:
+    previous_count = requiredTypes.len
+    for typ in types:
+      if typ.kind == ntImportedGeneric and typ.typeId in requiredTypes:
+        for argument in typ.genericArguments:
+          collectReferencedType(argument, layouts, requiredTypes, skipInternal, opaqueTypes)
+      elif typ.kind == ntAlias and not typ.imported and
+          (typ.typeId in requiredTypes or typ.nifSymbol in requiredTypes):
+        # Source aliases can reach types hidden by their compiler layout.
+        collectReferencedType(
+          typ.elementTypeSymbol, layouts, requiredTypes, skipInternal, opaqueTypes
+        )
+
 proc resolvedSemanticTypeSymbol(
     symbol: string,
     semanticTypeSymbols: Table[string, string],
@@ -2987,22 +3006,9 @@ proc buildNativeApi(
   for symbol in signatureTypeSymbols.keys:
     requiredTypes[symbol] = true
 
-  var previousRequiredCount = -1
-  while previousRequiredCount != requiredTypes.len:
-    previousRequiredCount = requiredTypes.len
-    for typ in result.types:
-      if typ.kind == ntImportedGeneric and typ.typeId in requiredTypes:
-        for argument in typ.genericArguments:
-          collectReferencedType(
-            argument, layouts, requiredTypes, skipInternalTypes, opaqueTypes
-          )
-      elif typ.kind == ntAlias and not typ.imported and
-          (typ.typeId in requiredTypes or typ.nifSymbol in requiredTypes):
-        # Aliases may be reached through containers or other aliases. Their
-        # source target is required even when their compiler layout is opaque.
-        collectReferencedType(
-          typ.elementTypeSymbol, layouts, requiredTypes, skipInternalTypes, opaqueTypes
-        )
+  collectReferencedApiDependencies(
+    result.types, layouts, requiredTypes, skipInternalTypes, opaqueTypes
+  )
 
   var semanticTypeSymbols: Table[string, string]
   for typ in result.types:
@@ -3073,6 +3079,41 @@ proc buildNativeApi(
     if required or (typ.imported and typ.exported and typ.typeId notin layouts):
       publicTypes.add typ
   result.types = publicTypes
+  proc requiredByRoutines(typ: NativeType): string =
+    # Compute provenance only on failure, following the same closure as emission.
+    var routines: seq[string]
+    for item in description.procs:
+      var dependencies: Table[string, bool]
+      collectReferencedType(
+        item.returnTypeSymbol, layouts, dependencies, skipInternalTypes, opaqueTypes
+      )
+      for param in item.params:
+        collectReferencedType(
+          param.typeSymbol, layouts, dependencies, skipInternalTypes, opaqueTypes
+        )
+      collectReferencedApiDependencies(
+        publicTypes, layouts, dependencies, skipInternalTypes, opaqueTypes
+      )
+      if typ.typeId notin dependencies and typ.nifSymbol notin dependencies and
+          not typ.equivalentTypeSymbols.anyIt(it in dependencies):
+        continue
+      let declaration = findSemanticDeclaration(modules, item.nifSymbol)
+      var kind = "proc"
+      for candidate in ["proc", "func", "method", "converter", "iterator"]:
+        if not declaration.findChildTag(candidate).cursorIsNil:
+          kind = candidate
+          break
+      var source = symbolModule(item.nifSymbol)
+      for module in description.modules:
+        if module.identity == source:
+          source = relativePath(
+            expandFilename(module.sourcePath), expandFilename(sourceRoot)
+          ).replace('\\', '/')
+          break
+      routines.add kind & " " & symbolBase(item.nifSymbol) & " (" & source & ")"
+    if routines.len > 0:
+      routines.sort()
+      result = " Required by " & routines.join(", ") & "."
   if opaqueRefPayloads.len > 0 or sharedRefPayloads.len > 0:
     for typ in publicTypes:
       if typ.opaque or typ.imported or typ.typeId in opaqueTypes:
@@ -3092,12 +3133,13 @@ proc buildNativeApi(
           fail(
             "concrete type " & name & " inherits from opaque " &
             symbolBase(opaqueRefPayloads[ancestor]) &
-            ". Select the derived reference in opaqueTypes."
+            ". Select the derived reference in opaqueTypes." & requiredByRoutines(typ)
           )
         if ancestor in sharedRefPayloads:
           fail("concrete type " & name & " inherits from shared " &
             symbolBase(sharedRefPayloads[ancestor].symbol) &
-            ". Select its original declaration in typeImports or its reference in opaqueTypes.")
+            ". Select its original declaration in typeImports or its reference in opaqueTypes." &
+            requiredByRoutines(typ))
   # Anonymous ref objects need the compiler's ``tyRef`` symbol mapped to
   # their payload declaration. Keep named ref objects as the canonical type;
   # mapping their ref symbol to a second declaration would replace that name.

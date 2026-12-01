@@ -1160,7 +1160,8 @@ proc publicRoutineSymbols*(
       var spellings: seq[TypeSpelling]
       try:
         var sources: seq[string]
-        let parameters = evidence.overloadParameterTypes(declaration, sources)
+        let parameters = evidence.overloadParameterTypes(
+          declaration, sources, allowPrivateNominals = true)
         for parameter in parameters:
           spellings.add selectorSpelling(parameter, sources)
         parameter_spellings[symbol] = some(spellings)
@@ -1248,6 +1249,26 @@ proc publicRoutineSymbols*(
   )
   var callable: seq[NativeExportSymbol]
   for routine in result:
+    if not routine.borrowedRoutine:
+      loadEvidence()
+      let declaration =
+        if routine.nifSymbol in concrete_declarations:
+          concrete_declarations[routine.nifSymbol]
+        else:
+          evidence.originDeclaration(routine.nifSymbol)
+      let private_type = evidence.privateSignatureType(declaration)
+      if private_type.len > 0:
+        if routine.selectedOnlyByNamePattern(
+            sourceRoot, compilerPaths, exportConfig, matchesParameters):
+          continue
+        var kind = "proc"
+        for candidate in routineKinds:
+          if not declaration.findChildTag(candidate).cursorIsNil:
+            kind = candidate
+            break
+        fail("type " & private_type.semanticName & " needs a public type declaration; " &
+          "required by " & kind & " " & routine.nifSymbol.semanticName & " (" &
+          relativePath(routine.sourcePath, root).replace('\\', '/') & ")")
     if routine.borrowedRoutine:
       loadEvidence()
       let declaration = evidence.originDeclaration(routine.nifSymbol)
