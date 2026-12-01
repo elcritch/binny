@@ -1,5 +1,6 @@
 ## Projects selected ABI symbols onto the producer's public Nim module interfaces.
 import std/[algorithm, os, sequtils, sets, strutils, tables]
+import "$nim"/compiler/[ast, idents, lexer, llstream, options, parser, pathutils, renderer]
 import ./[artifacts, declarations, exportconfig, model, publicdeclarations, publictemplates, staticlib]
 import ./nif/[bif, nifcore, nifqueries]
 
@@ -98,54 +99,185 @@ proc nativeDeclarations(
 type
   ShardKey = tuple[owners, facades: seq[int], source: string, ordinaryTemplate: bool]
 
+  ShardImportKind = enum
+    sikSelective, sikExcept, sikAll
+
+  ShardImportKey = tuple[path, qualifier: string, exceptClause: bool]
+
+  ShardImport = object
+    key: ShardImportKey
+    target: string
+    kind: ShardImportKind
+    names: seq[string]
+
+  ShardChunk = object
+    text: string
+    imports: seq[ShardImport]
+
   DeclarationShard = object
     key: ShardKey
     owners: seq[int]
-    content: string
-    emitted: HashSet[string]
-    ## Names and module aliases an import line brings into scope, mapped to
-    ## the module that supplies them.
+    chunks: seq[ShardChunk]
+    imports: Table[ShardImportKey, ShardImport]
+    ## Explicitly bound names and module qualifiers, mapped to their module.
     bindings: Table[string, string]
 
-proc importBindings(line: string): seq[tuple[name, module: string]] =
-  let text = line.strip
-  if text.startsWith("from ") and " import " in text:
-    let parts = text[5 .. ^1].split(" import ", maxsplit = 1)
-    let target = parts[0].split(" as ", maxsplit = 1)
-    let module = target[0].strip
-    let alias = if target.len == 2: target[1].strip
-      else: module.split('/')[^1].strip(chars = {'.', ' '})
-    result.add (alias, module)
-    for name in parts[1].split(','):
-      result.add (name.strip, module)
-  elif text.startsWith("import ") and ',' notin text and '[' notin text:
-    let target = text[7 .. ^1].split(" as ", maxsplit = 1)
-    let module = target[0].strip
-    let alias = if target.len == 2: target[1].strip
-      else: module.split('/')[^1].strip(chars = {'.', ' '})
-    result.add (alias, module)
+func importNameKey(name: string): string =
+  name.strip(chars = {'`'}).nimIdentNormalize
 
-proc acceptsImports(shard: DeclarationShard, lines: openArray[string]): bool =
-  for line in lines:
-    if line in shard.emitted:
-      continue
-    for (name, module) in importBindings(line):
-      let bound = shard.bindings.getOrDefault(name.nimIdentNormalize)
-      if bound.len > 0 and bound != module:
+proc readImport(node: PNode, imports: var seq[ShardImport], kind: ShardImportKind,
+    names: seq[string], prefix = "", alias = ""): bool =
+  case node.kind
+  of nkImportAs:
+    return readImport(node[0], imports, kind, names, prefix, node[1].renderTree)
+  of nkInfix:
+    if node[0].kind != nkIdent:
+      return false
+    if node[0].ident.s == "as":
+      return readImport(node[1], imports, kind, names, prefix, node[2].renderTree)
+  of nkIdent, nkPrefix, nkStrLit, nkRStrLit, nkTripleStrLit:
+    discard
+  else:
+    # Preserve unsupported forms such as imports with pragmas in their source.
+    return false
+
+  if node.kind in {nkInfix, nkPrefix} and node[^1].kind == nkBracket:
+    var group = prefix & node[0].renderTree({renderNoComments}).replace(" ")
+    if node.kind == nkInfix:
+      group = prefix & node[1].renderTree({renderNoComments}).replace(" ") & node[0].ident.s
+    for item in node[^1]:
+      if not readImport(item, imports, kind, names, group, alias):
         return false
+    return true
+
+  let quoted = node.kind in {nkStrLit, nkRStrLit, nkTripleStrLit}
+  let path = prefix & (if quoted: node.strVal
+    else: node.renderTree({renderNoComments}).replace(" "))
+  var target = if quoted: path.escape else: path
+  let qualifier = if alias.len > 0: alias else: path.splitFile.name
+  if alias.len > 0:
+    target.add " as " & alias
+  let key = (path, qualifier.importNameKey, kind == sikExcept)
+  imports.add ShardImport(key: key, target: target, kind: kind, names: names)
   true
 
-proc add(shard: var DeclarationShard, lines: openArray[string], body: string) =
-  for line in lines:
-    if line in shard.emitted:
-      continue
-    shard.emitted.incl line
-    shard.content.add line
-    for (name, module) in importBindings(line):
-      shard.bindings[name.nimIdentNormalize] = module
-  shard.content.add body
-  if not body.endsWith('\n'):
-    shard.content.add '\n'
+proc statementImports(node: PNode): seq[ShardImport] =
+  case node.kind
+  of nkImportStmt:
+    for item in node:
+      if not readImport(item, result, sikAll, @[]):
+        return @[]
+  of nkImportExceptStmt, nkFromStmt:
+    let kind = if node.kind == nkFromStmt: sikSelective else: sikExcept
+    var names: seq[string]
+    for index in 1 ..< node.len:
+      case node[index].kind
+      of nkNilLit: discard
+      of nkIdent, nkAccQuoted: names.add node[index].renderTree
+      else: return @[]
+    if not readImport(node[0], result, kind, names):
+      return @[]
+  else:
+    discard
+
+proc splitShardSource(source, filename: string): seq[ShardChunk] =
+  # Keep the declaration text and conditional imports verbatim. Each merged
+  # import will be emitted where its module and qualifier first appeared.
+  if "import" notin source:
+    return @[ShardChunk(text: source)]
+  let config = newConfigRef()
+  var parser: Parser
+  parser.openParser(AbsoluteFile(filename), llStreamOpen(source), newIdentCache(), config)
+  defer: parser.closeParser()
+  var starts = @[0]
+  for index, ch in source:
+    if ch == '\n':
+      starts.add index + 1
+  var previous_end = 0
+  while parser.tok.tokType != tkEof:
+    let node = parser.parseTopLevelStmt()
+    let imports = node.statementImports()
+    if imports.len > 0:
+      let start = starts[int(node.info.line) - 1] + int(node.info.col)
+      result.add ShardChunk(text: source[previous_end ..< start], imports: imports)
+      previous_end = if parser.tok.tokType == tkEof: source.len
+        else: starts[parser.tok.line - 1] + parser.tok.col
+  if config.errorCounter != 0:
+    raise newException(NativeArtifactError, "cannot parse native declaration in " & filename)
+  if previous_end < source.len:
+    result.add ShardChunk(text: source[previous_end .. ^1])
+
+iterator boundNames(imp: ShardImport): string =
+  yield imp.key.qualifier
+  if imp.kind == sikSelective:
+    for name in imp.names:
+      yield name.importNameKey
+
+proc acceptsImports(shard: DeclarationShard, chunks: openArray[ShardChunk]): bool =
+  for chunk in chunks:
+    for imp in chunk.imports:
+      for name in imp.boundNames:
+        let bound = shard.bindings.getOrDefault(name)
+        if bound.len > 0 and bound != imp.key.path:
+          return false
+      # A selective enum import can also bind its fields. It cannot safely
+      # be folded into an exclusion list using the spelled names alone.
+      if imp.kind != sikAll:
+        let other = (imp.key.path, imp.key.qualifier, not imp.key.exceptClause)
+        if other in shard.imports and shard.imports[other].kind != sikAll:
+          return false
+  true
+
+proc merge(existing: var ShardImport, incoming: ShardImport) =
+  case incoming.kind
+  of sikAll:
+    existing.kind = sikAll
+    existing.names.setLen(0)
+  of sikSelective:
+    if existing.kind == sikSelective:
+      var selected = existing.names.mapIt(it.importNameKey).toHashSet
+      for name in incoming.names:
+        if not selected.containsOrIncl(name.importNameKey):
+          existing.names.add name
+  of sikExcept:
+    let excluded = incoming.names.mapIt(it.importNameKey).toHashSet
+    existing.names.keepItIf(it.importNameKey in excluded)
+
+proc add(shard: var DeclarationShard, chunks: openArray[ShardChunk]) =
+  for chunk in chunks:
+    for imp in chunk.imports:
+      for name in imp.boundNames:
+        shard.bindings[name] = imp.key.path
+      if imp.key in shard.imports:
+        shard.imports[imp.key].merge(imp)
+      else:
+        shard.imports[imp.key] = imp
+    shard.chunks.add chunk
+
+proc render(shard: DeclarationShard): string =
+  var emitted: HashSet[ShardImportKey]
+  for chunk in shard.chunks:
+    result.add chunk.text
+    for item in chunk.imports:
+      var key = item.key
+      if key.exceptClause:
+        let unrestricted = (key.path, key.qualifier, false)
+        if unrestricted in shard.imports and shard.imports[unrestricted].kind == sikAll:
+          key = unrestricted
+      if emitted.containsOrIncl(key):
+        continue
+      let imp = shard.imports[key]
+      case imp.kind
+      of sikAll:
+        result.add "import " & imp.target & "\n"
+      of sikExcept:
+        result.add "import " & imp.target
+        if imp.names.len > 0:
+          result.add " except " & imp.names.join(", ")
+        result.add '\n'
+      of sikSelective:
+        let names = if imp.names.len > 0: imp.names.join(", ") else: "nil"
+        result.add "from " & imp.target & " import " & names & "\n"
 
 proc generateModuleHeaders*(
     api: NativeApi, nimcacheDir, sourceRoot, outputPath: string,
@@ -339,29 +471,31 @@ proc generateModuleHeaders*(
       source: if declaration.ordinaryTemplate: declaration.source else: "",
       ordinaryTemplate: declaration.ordinaryTemplate,
     )
+    let chunks = splitShardSource(lines.join("") & declaration.body & "\n", output)
     var target = -1
     for candidate in countdown(shards.high, 0):
       if shards[candidate].key != key:
         continue
       if dependencies.anyIt(it > candidate) or
-          not shards[candidate].acceptsImports(lines):
+          not shards[candidate].acceptsImports(chunks):
         break
       target = candidate
       break
     if target < 0:
       target = shards.len
       shards.add DeclarationShard(key: key, owners: projection.owners)
-    for dependency in dependencies:
+      shards[target].add splitShardSource("import ./runtime as " & runtime_alias & "\n", output)
+    for dependency in sorted(toSeq(dependencies)):
       if dependency != target:
-        lines.add "import ./publicDeclarations" & $dependency & "\n"
-    shards[target].add(lines, declaration.body)
+        let path = "./publicDeclarations" & $dependency
+        shards[target].add splitShardSource("import " & path & "\n", output)
+    shards[target].add chunks
     publicShards[declaration.symbol] = target
 
   for index, shard in shards:
     let name = "publicDeclarations" & $index
     let path = parts / name
-    result.add (path & ".nim", generatedHeader & "import ./runtime as " & runtime_alias & "\n" &
-      shard.content)
+    result.add (path & ".nim", generatedHeader & shard.render)
     if shard.owners.len > 0:
       all.add reserved_names.importAndExport(path, output)
       if modules.len > 0:

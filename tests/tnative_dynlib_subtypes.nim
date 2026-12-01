@@ -104,11 +104,14 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     var shards: seq[string]
     for path in walkFiles(temporary / "split_abi_parts/publicDeclarations*.nim"):
       shards.add readFile(path)
-    doAssert shards.len == 5, $shards.len
+    doAssert shards.len == 6, $shards.len
     doAssert shards.countIt("template withTiming*" in it and
       "iterator timingOffsets*" in it) == 1, shards.join("\n-----\n")
     doAssert shards.countIt("template parentDescription*" in it and
       "template projectedScoped*" notin it) == 1, shards.join("\n-----\n")
+    doAssert shards.countIt("template projectedGroupedImports*" in it and
+      "template projectedSelectiveImports*" in it and
+      "template projectedConflictingAlias*" notin it) == 1, shards.join("\n-----\n")
   let splitConsumer = temporary / "split_consumer.nim"
   writeFile(
     splitConsumer,
@@ -157,6 +160,9 @@ doAssert projectedLevel(ContractLevel(5)) == 5
 doAssert projectedAttributed(default(ContractAttributedString)) == sizeof(pointer)
 doAssert projectedKind() == 1
 doAssert subtypes_abi.projectedKind() == 1
+doAssert projectedGroupedImports() == 21
+doAssert projectedSelectiveImports() == 26
+doAssert projectedConflictingAlias() == 73
 static:
   doAssert base.UnusedChoice is split_abi.UnusedChoice
   doAssert not declared(contracts_a.parentDescription)
@@ -200,7 +206,8 @@ subtypes_abi.withTiming():
   doAssert subtypes_abi.lastTiming() == 5
 doAssert subtypes_abi.lastTiming() == -1
 """)
-  discard run(base & @["-r", contractConsumer])
+  let contract_output = run(base & @["--hint[DuplicateModuleImport]:on", "-r", contractConsumer])
+  doAssert "[DuplicateModuleImport]" notin contract_output, contract_output
   let manifest = readFile(temporary / "consumer-cache/consumer.json")
   let producer_modules = ["producer.nim", "timing.nim", "facade_a.nim",
       "facade_repeat.nim"]
