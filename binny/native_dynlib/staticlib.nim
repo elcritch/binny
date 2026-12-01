@@ -1311,7 +1311,9 @@ proc publicRoutineSymbols*(
     result = eligible
   var callable: seq[NativeExportSymbol]
   for routine in result:
-    if not routine.borrowedRoutine:
+    # Default exports can reconstruct private signature types as anonymous
+    # ABI declarations. Apply the public-name policy to explicit selections.
+    if not routine.borrowedRoutine and exportConfig.includeProcs.len > 0:
       loadEvidence()
       let declaration =
         if routine.nifSymbol in concrete_declarations:
