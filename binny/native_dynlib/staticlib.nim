@@ -841,54 +841,63 @@ proc nativeOpaqueExports*(
   if selectors.len == 0: return
   let active = activeSemanticModules(nimcacheDir, mainSource)
   let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
-  for (selector, shared, standIn) in selectors:
-    var matches: seq[NativeOpaqueExport]
-    for path in semanticBifPaths(nimcacheDir):
-      let identity = bifModuleSuffix(path)
-      if active.len > 0 and identity notin active:
+  var selectorsByName: Table[string, seq[int]]
+  for index, (selector, _, _) in selectors:
+    selectorsByName.mgetOrPut(selector.name, @[]).add index
+  var matches = newSeq[seq[NativeOpaqueExport]](selectors.len)
+  for path in semanticBifPaths(nimcacheDir):
+    let identity = bifModuleSuffix(path)
+    if active.len > 0 and identity notin active:
+      continue
+    var module = bif.load(path)
+    let source = module.readModuleSource().normalizedAbsolutePath
+    let sourcePaths = sourceSelectorPaths(source, sourceRoot, compilerPaths)
+    for symbol, visibility, declaration in module.declarations:
+      if visibility != ivExported or semanticModule(symbol) != identity:
         continue
-      var module = bif.load(path)
-      let source = module.readModuleSource().normalizedAbsolutePath
-      let sourcePaths = sourceSelectorPaths(source, sourceRoot, compilerPaths)
-      for symbol, visibility, declaration in module.declarations:
-        if visibility == ivExported and semanticModule(symbol) == identity and
-            not declaration.findChildTag("type").cursorIsNil and
-            includeProc(selector.name, selector.source).matchesNativeSourcePaths(
-              sourcePaths, symbol.semanticName
-            ):
-          let sourceType = declaration.findChildTag("type0")
-          if not sourceType.cursorIsNil and not sourceType.findChildTag("genericparams").cursorIsNil:
-            if shared:
-              fail("subclassable native type " & selector.name &
-                " requires a concrete reference; select a named specialization in typeImports")
-            fail("opaque native type " & selector.name & " is generic; declare a named " &
-              "specialization such as `Float" & selector.name & "* = " & selector.name &
-              "[float32]` and select that name in opaqueTypes")
-          if standIn and declaration.refObjectBody.cursorIsNil:
-            fail("stand-in native type " & selector.name &
-              " must be declared as `ref object`")
-          matches.add NativeOpaqueExport(
-            sourcePath: source,
-            typeName: selector.name,
-            nifSymbol: symbol,
-            hookPrefix: "binny_opaque_" & symbol.mangleCName,
-            subclassable: shared,
-            standIn: standIn,
-            inferred: selector.inferred,
-            fieldNames: if standIn: declaration.exportedFieldNames else: @[],
-            fieldDefaults: if standIn: declaration.fieldDefaults else: @[],
-          )
-    if matches.len != 1:
+      let name = symbol.semanticName
+      if name notin selectorsByName or declaration.findChildTag("type").cursorIsNil:
+        continue
+      for index in selectorsByName[name]:
+        let (selector, shared, standIn) = selectors[index]
+        if not includeProc(selector.name, selector.source).matchesNativeSourcePaths(
+            sourcePaths, name):
+          continue
+        let sourceType = declaration.findChildTag("type0")
+        if not sourceType.cursorIsNil and not sourceType.findChildTag("genericparams").cursorIsNil:
+          if shared:
+            fail("subclassable native type " & selector.name &
+              " requires a concrete reference; select a named specialization in typeImports")
+          fail("opaque native type " & selector.name & " is generic; declare a named " &
+            "specialization such as `Float" & selector.name & "* = " & selector.name &
+            "[float32]` and select that name in opaqueTypes")
+        if standIn and declaration.refObjectBody.cursorIsNil:
+          fail("stand-in native type " & selector.name &
+            " must be declared as `ref object`")
+        matches[index].add NativeOpaqueExport(
+          sourcePath: source,
+          typeName: selector.name,
+          nifSymbol: symbol,
+          hookPrefix: "binny_opaque_" & symbol.mangleCName,
+          subclassable: shared,
+          standIn: standIn,
+          inferred: selector.inferred,
+          fieldNames: if standIn: declaration.exportedFieldNames else: @[],
+          fieldDefaults: if standIn: declaration.fieldDefaults else: @[],
+        )
+  for index, (selector, shared, _) in selectors:
+    if matches[index].len != 1:
       fail(
         "native opaque type " & selector.name &
           " requires exactly one source-owned match"
       )
+    let matched = matches[index][0]
     for previous in result:
-      if previous.nifSymbol == matches[0].nifSymbol:
+      if previous.nifSymbol == matched.nifSymbol:
         if previous.subclassable != shared:
           fail("a type cannot be both imported and opaque: " & selector.name)
         fail("duplicate native opaque type: " & selector.name)
-    result.add matches[0]
+    result.add matched
 
 proc applyExportConfig(
     symbols: openArray[NativeExportSymbol],
@@ -2115,14 +2124,28 @@ macro binnyBaseObject(T: typedesc): untyped =
     content.add "proc " & opaque.hookPrefix &
       "Alignment(): int {.used, exportc.} = alignof(" & storage & ")\n"
 
-  var generic_sources = initHashSet[string]()
+  var generic_modules: OrderedTable[string, string]
   for routine in routines:
     for source in routine.genericSources:
-      if source notin generic_sources:
-        generic_sources.incl source
-        let identity = bifModuleSuffix(findSemanticBifPath(outputPath.parentDir, source))
-        content.add "import " & (source.splitFile.dir / source.splitFile.name).nimStringLiteral &
-          " as binnyGenericModule_" & identity & "\n"
+      discard generic_modules.hasKeyOrPut(source.normalizedAbsolutePath, "")
+  if generic_modules.len > 0:
+    var unresolved = generic_modules.len
+    for path in semanticBifPaths(outputPath.parentDir):
+      var module = bif.load(path)
+      let source = module.readModuleSource()
+      if source.len == 0:
+        continue
+      let absolute_source = source.normalizedAbsolutePath
+      if absolute_source in generic_modules and generic_modules[absolute_source].len == 0:
+        generic_modules[absolute_source] = bifModuleSuffix(path)
+        dec unresolved
+        if unresolved == 0:
+          break
+    for source, identity in generic_modules:
+      if identity.len == 0:
+        fail("semantic BIF not found for: " & source)
+      content.add "import " & (source.splitFile.dir / source.splitFile.name).nimStringLiteral &
+        " as binnyGenericModule_" & identity & "\n"
 
   # `owner` identifies the semantic module even when a routine was included
   # from a file that may also be included by another module.
