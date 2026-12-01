@@ -77,6 +77,22 @@ from a `$pkg/` or plain relative `.nim` source.
 
 The ABI checks and backend limits below apply to stand-ins too.
 
+## Named native pointer handles
+
+For declarations such as `Layer* = ptr object of Base`, Binny preserves the
+named pointer rather than reconstructing the anonymous object. If its module
+is outside the producer source root, available through the recorded compiler
+search paths, and not replaced by a stand-in, the bindings import `Layer` from
+that module. Consumers need the same dependency and build options; they can
+import the module to name the type and use its original fields and inheritance.
+An explicit `typeImports` entry takes precedence.
+
+Otherwise Binny emits `Layer* = ptr object` as an opaque pointer-sized handle.
+Pass it back to producer routines or compare it with `nil`; its payload fields
+and base-class conversions are unavailable. Binny does not allocate or manage
+the pointed-to object. Both wildcard and explicit routine selections support
+these handles without traversing the anonymous payload's layout.
+
 ## Shared declaration modules
 
 A consumer can also define a real Nim subtype of a producer's reference type when

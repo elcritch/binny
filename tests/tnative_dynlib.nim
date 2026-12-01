@@ -228,6 +228,39 @@ block generated_module_wraps_raising_exports:
   doAssert "binnyCheckPendingException()" in generated
   doAssert "recompile with --exceptions:goto" in generated
 
+block rendering_errors_identify_requiring_routine:
+  for return_type in [false, true]:
+    var routine = NativeProc(name: "useHandle", cSymbol: "use_handle",
+      declaringSource: "/producer/handles.nim")
+    if return_type:
+      routine.returnTypeSymbol = "`t17.missing"
+    else:
+      routine.params = @[NativeParam(name: "handle", typeSymbol: "`t17.missing")]
+    try:
+      discard generateNativeModule(NativeApi(libraryName: "libsample.so",
+        initSymbol: "NimMain", procs: @[routine]))
+      doAssert false, "expected an unsupported signature type"
+    except NativeArtifactError as error:
+      doAssert "unsupported native ABI type symbol: `t17.missing" in error.msg
+      doAssert "routine useHandle (/producer/handles.nim)" in error.msg
+
+block rendering_errors_identify_requiring_field:
+  let field = NativeRecordPart(kind: nrField,
+    field: NativeField(name: "layer", typeSymbol: "`t17.missing"))
+  let typ = NativeType(name: "LayerHandle", nifSymbol: "LayerHandle.module",
+    typeId: "`t17.handle", kind: ntObject, record: @[field],
+    declaringSource: "/producer/handles.nim")
+  try:
+    discard generateNativeModule(NativeApi(libraryName: "libsample.so",
+      initSymbol: "NimMain", types: @[typ], procs: @[
+        NativeProc(name: "useLayer", declaringSource: "/producer/api.nim",
+          params: @[NativeParam(name: "value", typeSymbol: typ.typeId)])]))
+    doAssert false, "expected an unsupported field type"
+  except NativeArtifactError as error:
+    doAssert "field layer" in error.msg
+    doAssert "type LayerHandle (/producer/handles.nim)" in error.msg
+    doAssert "routine useLayer (/producer/api.nim)" in error.msg
+
 block generated_module_preserves_nil_type:
   let api = NativeApi(
     libraryName: "libsample.so",

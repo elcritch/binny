@@ -114,6 +114,9 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     doAssert "proc binnyTakePendingException" in generated
     doAssert "proc binnyCheckPendingException" in generated
     doAssert "recompile with --exceptions:goto" in generated
+    doAssert "portable/handles" in generated
+    doAssert "LocalHandle* = ptr object" in generated
+    doAssert "proc handleValue*" in generated
     doAssert "proc failValue*" in generated
     doAssert "proc doubleValue*" in generated
     doAssert "proc doubleValue*(value: int): int {.importc:" in generated

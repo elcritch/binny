@@ -67,6 +67,7 @@ type
     baseTypeSymbol*: string
     indexTypeSymbol*: string
     elementTypeSymbol*: string
+    anonymousObjectPointer*: bool ## Named pointer with an opaque anonymous object payload.
     ## Routine applied to each argument of ``varargs[T, conversion]``.
     varargsConverter*: string
     arrayLength*: int64
@@ -133,6 +134,7 @@ type
     defaultExpr*: NativeDefault
 
   NativeProc* = object
+    declaringSource*: string ## Producer source used in rendering diagnostics.
     genericOrigin*: string
     name*: string
     nifSymbol*: string

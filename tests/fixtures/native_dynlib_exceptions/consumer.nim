@@ -1,5 +1,6 @@
 import std/assertions
 import exceptions_abi
+import portable/handles
 
 block borrowed_operators:
   doAssert BorrowedIndex(2) == BorrowedIndex(2)
@@ -122,3 +123,16 @@ block repeated_failures:
       doAssert error.msg == "failure " & $index
 
 doAssert doubleValue(5) == 10
+
+block named_pointer_object:
+  var payload: typeof(default(ExternalHandle)[])
+  payload.marker = 17
+  payload.token = 25
+  let handle: ExternalHandle = handleValue(addr payload)
+  doAssert handle == addr payload
+  doAssert handleMarker(handle) == 42
+  doAssert handleValue(nil) == nil
+  doAssert localHandleValue(nil) == nil
+  static:
+    doAssert sizeof(LocalHandle) == sizeof(pointer)
+    doAssert not compiles(default(LocalHandle)[].token)

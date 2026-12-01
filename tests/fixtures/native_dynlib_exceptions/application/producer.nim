@@ -1,4 +1,4 @@
-import portable/[math, types]
+import portable/[handles, math, types]
 import std/times as clock
 import std/macros
 import inline_instances
@@ -132,3 +132,12 @@ when not defined(exceptionIncremental):
   iterator closureValuesThenFail*(): int {.closure.} =
     yield 3
     raise newException(ValueError, "closure iterator failed")
+
+# Wildcard signatures retain the dependency's named pointer identity.
+proc handleValue*(value: ExternalHandle): ExternalHandle = value
+proc handleMarker*(value: ExternalHandle): int = value.marker + value.token
+
+type LocalHandle* = ptr object of ExternalBase
+  token*: int
+
+proc localHandleValue*(value: LocalHandle): LocalHandle = value

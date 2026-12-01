@@ -1115,6 +1115,7 @@ proc parseNativeType(
     typ.kind = if payload.cursorIsNil: ntRef else: ntRefObject
   elif not pointerType.cursorIsNil:
     typ.kind = ntPointer
+    typ.anonymousObjectPointer = not pointerType.findChildTag("objectty").cursorIsNil
   elif not objectType.cursorIsNil:
     typ.kind = ntObject
   elif not enumType.cursorIsNil:
@@ -2331,6 +2332,10 @@ proc buildNativeApi(
   result.libraryName = description.libraryName
   result.initSymbol = description.initSymbol
 
+  var module_sources: Table[string, string]
+  for module in description.modules:
+    module_sources[module.identity] = module.sourcePath
+
   var layouts: Table[string, AbiTypeEntry]
   var preferredTypeIndexes: Table[string, int]
   for layout in description.types:
@@ -2436,6 +2441,7 @@ proc buildNativeApi(
           )
           var typ: NativeType
           if parseNativeType(declaration, nifSymbol, typ):
+            typ.declaringSource = module_sources.getOrDefault(moduleId)
             typ.privateContractType = visibility != ivExported
             let typeKey = typ.nifSymbol & "\x1f" & typ.typeId
             if typeKey in seenSemanticTypes:
@@ -2504,7 +2510,29 @@ proc buildNativeApi(
       if base.kind == "ref" and base.elementTypeSymbol in layouts:
         base = layouts[base.elementTypeSymbol]
       typ.baseSemanticSymbol = base.semanticTypeSymbol
+  # A named ptr object is a handle, not a declaration of its anonymous
+  # payload. Prefer the original nominal type when consumers can import it.
+  let pointer_import_paths = nativeCompilerSearchPaths(nimcacheDir)
+  for typ in result.types.mitems:
+    if not typ.anonymousObjectPointer or typ.imported or typ.privateContractType or
+        typ.declaringSource.pathIsWithin(sourceRoot) or
+        result.types.anyIt(it.standIn and it.declaringSource == typ.declaringSource):
+      continue
+    var import_path = ""
+    var longest_root = 0
+    for root in pointer_import_paths:
+      if root.len > longest_root and typ.declaringSource.pathIsWithin(root):
+        import_path = relativePath(typ.declaringSource, root).replace('\\', '/')
+        import_path = import_path.changeFileExt("")
+        longest_root = root.len
+    if import_path.len > 0:
+      typ.applyTypeImport(importType(typ.name, import_path, exported = false), layouts)
+
   var opaqueTypes = importedTypeSymbols(result, layouts)
+  for typ in result.types:
+    if typ.anonymousObjectPointer:
+      opaqueTypes[typ.typeId] = true
+
   var selectedOpaqueTypes: Table[string, string]
   var hiddenOpaqueDependencies: Table[string, bool]
   var pointerSize = -1'i64
@@ -2882,6 +2910,7 @@ proc buildNativeApi(
     if declaration.cursorIsNil:
       fail("semantic declaration not found for " & nifSymbol)
     var routine = parseNativeProc(declaration, item, layouts, modules, addr defaults)
+    routine.declaringSource = module_sources.getOrDefault(symbolModule(item.nifSymbol))
     if declaration.findChildTag("td").cursorIsNil:
       readSharedProcDefaults(routine, modules, defaults, layouts)
     routine.returnTypeSymbol = item.resolvedReturnTypeSymbol

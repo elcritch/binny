@@ -19,6 +19,67 @@ type
 
   RoutineSignature = tuple[name, types: string]
 
+template withTypeContext(context: string, body: untyped) =
+  try:
+    body
+  except NativeArtifactError as error:
+    error.msg.add "\nRequired by " & context & "."
+    raise
+
+func routineContext(proc_info: NativeProc): string =
+  "routine " & proc_info.name & " (" &
+    (if proc_info.declaringSource.len > 0: proc_info.declaringSource else: proc_info.nifSymbol) & ")"
+
+func typeContext(typ: NativeType): string =
+  "type " & typ.name & " (" &
+    (if typ.declaringSource.len > 0: typ.declaringSource else: typ.nifSymbol) & ")"
+
+proc recordTypeUses(record: seq[NativeRecordPart]): seq[tuple[symbol, context: string]] =
+  for part in record:
+    case part.kind
+    of nrField:
+      result.add (part.field.typeSymbol, "field " & part.field.name)
+    of nrCase:
+      result.add (part.discriminant.typeSymbol, "field " & part.discriminant.name)
+      for branch in part.branches:
+        result.add recordTypeUses(branch.record)
+
+proc typeContext(typ: NativeType, api: NativeApi): string =
+  # Trace references backwards only on failure, so an internal dependency
+  # also reports the public signature that made it necessary.
+  result = typeContext(typ)
+  var pending = @[(typ: typ, path: result)]
+  var visited: HashSet[string]
+  var position = 0
+  while position < pending.len:
+    let current = pending[position]
+    inc position
+    if current.typ.nifSymbol in visited:
+      continue
+    visited.incl current.typ.nifSymbol
+    let symbols = (@[current.typ.nifSymbol, current.typ.typeId] &
+      current.typ.equivalentTypeSymbols).filterIt(it.len > 0)
+    for routine in api.procs:
+      if routine.returnTypeSymbol in symbols:
+        return current.path & " <- return type of " & routineContext(routine)
+      for param in routine.params:
+        if param.typeSymbol in symbols:
+          return current.path & " <- parameter " & param.name & " of " & routineContext(routine)
+    for owner in api.types:
+      var uses = recordTypeUses(owner.record)
+      uses.add (owner.elementTypeSymbol, "element")
+      uses.add (owner.baseTypeSymbol, "base")
+      uses.add (owner.indexTypeSymbol, "index")
+      uses.add (owner.procInfo.returnTypeSymbol, "return type")
+      for argument in owner.genericArguments:
+        uses.add (argument, "generic argument")
+      for param in owner.procInfo.params:
+        uses.add (param.typeSymbol, "parameter " & param.name)
+      for use in uses:
+        if use.symbol.len > 0 and use.symbol in symbols:
+          pending.add (owner, current.path & " <- " & use.context & " of " & typeContext(owner))
+          break
+
 func isNimKeyword(value: string): bool =
   let normalized = value.replace("_", "").toLowerAscii
   case normalized
@@ -286,7 +347,8 @@ proc typeNames*(api: NativeApi, qualifyImports = false): Table[string, string] =
         of ntUncheckedArray:
           rendered = "UncheckedArray[" & element & "]"
         of ntRange:
-          rendered = rangeExpression(typ, element)
+          withTypeContext(typeContext(typ, api)):
+            rendered = rangeExpression(typ, element)
         of ntArray:
           let index = arrayIndexExpression(api, typ, result)
           if index.len > 0:
@@ -471,13 +533,14 @@ proc renderMangledType(typ: MangledType, names: Table[string, string]): string =
 proc generateField(
     field: NativeField, names: Table[string, string], indent: string
 ): string =
-  result.add indent & nimIdentifier(field.name)
-  if field.exported:
-    result.add "*"
-  result.add ": " & (
-    if field.storageType.len > 0: field.storageType
-    else: nimType(field.typeSymbol, names)
-  ) & "\n"
+  withTypeContext("field " & field.name):
+    result.add indent & nimIdentifier(field.name)
+    if field.exported:
+      result.add "*"
+    result.add ": " & (
+      if field.storageType.len > 0: field.storageType
+      else: nimType(field.typeSymbol, names)
+    ) & "\n"
 
 proc generateRecord(
     record: seq[NativeRecordPart], names: Table[string, string], indent: string
@@ -526,92 +589,96 @@ proc generateTypes(api: NativeApi, names: Table[string, string],
   # Case discriminants and their selectors need complete enum declarations,
   # even though other fields can refer forward within the same type section.
   for typ in types.filterIt(it.kind == ntEnum) & types.filterIt(it.kind != ntEnum):
-    let exportMark = if typ.privateContractType and not exportPrivateContractTypes: "" else: "*"
-    if typ.opaqueRootRef:
-      result.add "  " & names[typ.nifSymbol] & exportMark & " = distinct system.RootRef\n"
-      continue
-    if typ.opaqueRef:
-      result.add "  " & names[typ.nifSymbol] & exportMark & " = distinct pointer\n"
-      continue
-    result.add "  " & names[typ.nifSymbol] & exportMark
-    var pragmas: seq[string] = @[]
-    if typ.inheritable:
-      pragmas.add "inheritable"
-    if typ.packed:
-      pragmas.add "packed"
-    if typ.union:
-      pragmas.add "union"
-    if typ.kind == ntEnum and typ.size in [1'i64, 2, 4, 8]:
-      pragmas.add "size: " & $typ.size
-    if pragmas.len > 0:
-      result.add " {." & pragmas.join(", ") & ".}"
-    result.add " = "
-    case typ.kind
-    of ntObject:
-      result.add "object"
-    of ntRefObject:
-      result.add "ref object"
-    of ntAlias:
-      result.add nimType(typ.elementTypeSymbol, names) & "\n\n"
-      continue
-    of ntDistinct:
-      result.add "distinct " & nimType(typ.elementTypeSymbol, names) & "\n\n"
-      continue
-    of ntPointer:
-      result.add "ptr " & nimType(typ.elementTypeSymbol, names) & "\n\n"
-      continue
-    of ntRef:
-      result.add "ref " & nimType(typ.elementTypeSymbol, names) & "\n\n"
-      continue
-    of ntUncheckedArray:
-      result.add "UncheckedArray[" & nimType(typ.elementTypeSymbol, names) & "]\n\n"
-      continue
-    of ntArray:
-      let index = arrayIndexExpression(api, typ, names)
-      if index.len == 0:
+    withTypeContext(typeContext(typ, api)):
+      let exportMark = if typ.privateContractType and not exportPrivateContractTypes: "" else: "*"
+      if typ.opaqueRootRef:
+        result.add "  " & names[typ.nifSymbol] & exportMark & " = distinct system.RootRef\n"
+        continue
+      if typ.opaqueRef:
+        result.add "  " & names[typ.nifSymbol] & exportMark & " = distinct pointer\n"
+        continue
+      result.add "  " & names[typ.nifSymbol] & exportMark
+      var pragmas: seq[string] = @[]
+      if typ.inheritable:
+        pragmas.add "inheritable"
+      if typ.packed:
+        pragmas.add "packed"
+      if typ.union:
+        pragmas.add "union"
+      if typ.kind == ntEnum and typ.size in [1'i64, 2, 4, 8]:
+        pragmas.add "size: " & $typ.size
+      if pragmas.len > 0:
+        result.add " {." & pragmas.join(", ") & ".}"
+      result.add " = "
+      case typ.kind
+      of ntObject:
+        result.add "object"
+      of ntRefObject:
+        result.add "ref object"
+      of ntAlias:
+        result.add nimType(typ.elementTypeSymbol, names) & "\n\n"
+        continue
+      of ntDistinct:
+        result.add "distinct " & nimType(typ.elementTypeSymbol, names) & "\n\n"
+        continue
+      of ntPointer:
+        if typ.anonymousObjectPointer:
+          result.add "ptr object\n\n"
+        else:
+          result.add "ptr " & nimType(typ.elementTypeSymbol, names) & "\n\n"
+        continue
+      of ntRef:
+        result.add "ref " & nimType(typ.elementTypeSymbol, names) & "\n\n"
+        continue
+      of ntUncheckedArray:
+        result.add "UncheckedArray[" & nimType(typ.elementTypeSymbol, names) & "]\n\n"
+        continue
+      of ntArray:
+        let index = arrayIndexExpression(api, typ, names)
+        if index.len == 0:
+          raise newException(
+            NativeArtifactError, "unsupported native ABI array layout: " & typ.nifSymbol
+          )
+        result.add "array[" & index & ", " & nimType(typ.elementTypeSymbol, names) &
+          "]\n\n"
+        continue
+      of ntSequence:
+        result.add "seq[" & nimType(typ.elementTypeSymbol, names) & "]\n\n"
+        continue
+      of ntSet:
+        result.add "set[" & nimType(typ.elementTypeSymbol, names) & "]\n\n"
+        continue
+      of ntTuple:
+        result.add "tuple\n"
+        result.add generateTuple(typ.record, names)
+        result.add "\n"
+        continue
+      of ntOpenArray, ntVarargs:
         raise newException(
-          NativeArtifactError, "unsupported native ABI array layout: " & typ.nifSymbol
+          NativeArtifactError, "open arrays and varargs are not standalone type declarations"
         )
-      result.add "array[" & index & ", " & nimType(typ.elementTypeSymbol, names) &
-        "]\n\n"
-      continue
-    of ntSequence:
-      result.add "seq[" & nimType(typ.elementTypeSymbol, names) & "]\n\n"
-      continue
-    of ntSet:
-      result.add "set[" & nimType(typ.elementTypeSymbol, names) & "]\n\n"
-      continue
-    of ntTuple:
-      result.add "tuple\n"
-      result.add generateTuple(typ.record, names)
+      of ntProc:
+        raise newException(
+          NativeArtifactError, "proc types are not standalone type declarations"
+        )
+      of ntRange:
+        result.add rangeExpression(typ, nimType(typ.elementTypeSymbol, names)) & "\n\n"
+        continue
+      of ntImportedGeneric:
+        raise newException(
+          NativeArtifactError, "imported generic native ABI types are not declarations"
+        )
+      of ntEnum:
+        result.add "enum\n"
+        for value in typ.enumValues:
+          result.add "    " & nimIdentifier(value.name) & " = " & value.enumValueExpression & "\n"
+        result.add "\n"
+        continue
+      if typ.baseTypeSymbol.len > 0:
+        result.add " of " & nimType(typ.baseTypeSymbol, names)
       result.add "\n"
-      continue
-    of ntOpenArray, ntVarargs:
-      raise newException(
-        NativeArtifactError, "open arrays and varargs are not standalone type declarations"
-      )
-    of ntProc:
-      raise newException(
-        NativeArtifactError, "proc types are not standalone type declarations"
-      )
-    of ntRange:
-      result.add rangeExpression(typ, nimType(typ.elementTypeSymbol, names)) & "\n\n"
-      continue
-    of ntImportedGeneric:
-      raise newException(
-        NativeArtifactError, "imported generic native ABI types are not declarations"
-      )
-    of ntEnum:
-      result.add "enum\n"
-      for value in typ.enumValues:
-        result.add "    " & nimIdentifier(value.name) & " = " & value.enumValueExpression & "\n"
+      result.add generateRecord(typ.record, names, "    ")
       result.add "\n"
-      continue
-    if typ.baseTypeSymbol.len > 0:
-      result.add " of " & nimType(typ.baseTypeSymbol, names)
-    result.add "\n"
-    result.add generateRecord(typ.record, names, "    ")
-    result.add "\n"
 
 proc generateOpaqueRefHelpers*(
     api: NativeApi, names: Table[string, string], types: openArray[NativeType],
@@ -718,23 +785,24 @@ static:
     # corresponding client declaration. A public use still requires a name.
     if typ.isAnonymousGenericType and typ.typeId notin names:
       continue
-    let typeName =
-      if typ.isAnonymousGenericType:
-        nimType(typ.typeId, names)
-      elif typ.kind == ntImportedGeneric:
-        nimType(typ.typeId, names)
-      else:
-        names[typ.nifSymbol]
-    if typ.size >= 0:
-      result.add "  doAssert sizeof(" & typeName & ") == " & $typ.size & "\n"
-    if typ.alignment >= 0:
-      result.add "  doAssert alignof(" & typeName & ") == " & $typ.alignment & "\n"
-    if typ.kind == ntObject:
-      result.add generateFieldChecks(typeName, typ.record, "  ", typ.imported)
-    if typ.opaque and not typ.opaqueRootRef:
-      result.add "  doAssert sizeof(" & typeName & ") == " & $typ.opaqueSize & "\n"
-      result.add "  doAssert alignof(" & typeName & ") == " & $typ.opaqueAlignment & "\n"
-      result.add generateFieldChecks(typeName, typ.record, "  ")
+    withTypeContext(typeContext(typ, api)):
+      let typeName =
+        if typ.isAnonymousGenericType:
+          nimType(typ.typeId, names)
+        elif typ.kind == ntImportedGeneric:
+          nimType(typ.typeId, names)
+        else:
+          names[typ.nifSymbol]
+      if typ.size >= 0:
+        result.add "  doAssert sizeof(" & typeName & ") == " & $typ.size & "\n"
+      if typ.alignment >= 0:
+        result.add "  doAssert alignof(" & typeName & ") == " & $typ.alignment & "\n"
+      if typ.kind == ntObject:
+        result.add generateFieldChecks(typeName, typ.record, "  ", typ.imported)
+      if typ.opaque and not typ.opaqueRootRef:
+        result.add "  doAssert sizeof(" & typeName & ") == " & $typ.opaqueSize & "\n"
+        result.add "  doAssert alignof(" & typeName & ") == " & $typ.opaqueAlignment & "\n"
+        result.add generateFieldChecks(typeName, typ.record, "  ")
   if api.types.anyIt(it.opaque or it.sharedRootRef):
     result.add "  when defined(gcOrc) or not (defined(gcArc) or defined(gcAtomicArc)):\n"
     result.add "    {.error: \"Opaque native types require ARC/atomicARC; ORC tracing is not supported.\".}\n"
@@ -747,74 +815,75 @@ proc params(
     procInfo: NativeProc, names: Table[string, string], includeDefaults = false,
     defaults: openArray[string] = [], nilParams: openArray[int] = [], typesOnly = false,
 ): string =
-  var parts: seq[string] = @[]
-  let hasHiddenLengths = procInfo.params.anyIt(it.hiddenLengthCount > 0)
-  var mangledTypes: seq[MangledType]
-  let needsMangledTypes =
-    hasHiddenLengths and
-    procInfo.params.anyIt(
-      it.hiddenLengthCount > 0 and
-        (it.typeSymbol notin names or not hasLengthArgument(names[it.typeSymbol]))
-    )
-  if needsMangledTypes:
-    mangledTypes = mangledParameterTypes(procInfo.cSymbol)
-    if mangledTypes.len != procInfo.params.len:
-      raise newException(
-        NativeArtifactError,
-        "native ABI symbol parameter count does not match its resolved signature: " &
-          procInfo.cSymbol,
+  withTypeContext(routineContext(procInfo)):
+    var parts: seq[string] = @[]
+    let hasHiddenLengths = procInfo.params.anyIt(it.hiddenLengthCount > 0)
+    var mangledTypes: seq[MangledType]
+    let needsMangledTypes =
+      hasHiddenLengths and
+      procInfo.params.anyIt(
+        it.hiddenLengthCount > 0 and
+          (it.typeSymbol notin names or not hasLengthArgument(names[it.typeSymbol]))
       )
-  for index, param in procInfo.params:
-    var typeName, modifier: string
-    if param.hiddenLengthCount > 0:
-      if param.hiddenLengthCount != 1:
+    if needsMangledTypes:
+      mangledTypes = mangledParameterTypes(procInfo.cSymbol)
+      if mangledTypes.len != procInfo.params.len:
         raise newException(
           NativeArtifactError,
-          "native ABI parameter has an unsupported hidden length count: " & param.name,
+          "native ABI symbol parameter count does not match its resolved signature: " &
+            procInfo.cSymbol,
         )
-      let semanticType =
-        if param.typeSymbol in names:
-          names[param.typeSymbol]
-        else:
-          ""
-      let logicalType =
-        if hasLengthArgument(semanticType):
-          semanticType
-        else:
-          renderMangledType(mangledTypes[index], names)
-      if not hasLengthArgument(logicalType):
-        raise newException(
-          NativeArtifactError,
-          "native ABI hidden length is not attached to an open array: " & param.name,
-        )
-      typeName = logicalType
-    else:
-      modifier = if param.byVar: "var " elif param.bySink: "sink " else: ""
-      typeName = nimType(param.typeSymbol, names)
-    let explicitNil = nilParams.len > 0 and index == nilParams[0]
-    let declarationType =
-      if explicitNil: "typeof(nil)"
-      elif index in nilParams: modifier & "(" & typeName & " | typeof(nil))"
-      else: modifier & typeName
-    if typesOnly:
-      parts.add declarationType
-      continue
-    var declaration = nimIdentifier(param.name) & ": " & declarationType
-    if includeDefaults and not explicitNil:
-      if param.defaultValue.len > 0:
-        declaration.add " = "
-        if param.defaultIsEnum:
-          declaration.add typeName & "." & nimIdentifier(param.defaultValue)
-        else:
-          declaration.add param.defaultValue
-      elif index < defaults.len and defaults[index].len > 0:
-        if defaults[index] == "nil":
-          # An opaque reference's nil converter may live in another header.
-          declaration.add " = system.default(" & typeName & ")"
-        else:
-          declaration.add " = " & defaults[index]
-    parts.add declaration
-  result = parts.join("; ")
+    for index, param in procInfo.params:
+      var typeName, modifier: string
+      if param.hiddenLengthCount > 0:
+        if param.hiddenLengthCount != 1:
+          raise newException(
+            NativeArtifactError,
+            "native ABI parameter has an unsupported hidden length count: " & param.name,
+          )
+        let semanticType =
+          if param.typeSymbol in names:
+            names[param.typeSymbol]
+          else:
+            ""
+        let logicalType =
+          if hasLengthArgument(semanticType):
+            semanticType
+          else:
+            renderMangledType(mangledTypes[index], names)
+        if not hasLengthArgument(logicalType):
+          raise newException(
+            NativeArtifactError,
+            "native ABI hidden length is not attached to an open array: " & param.name,
+          )
+        typeName = logicalType
+      else:
+        modifier = if param.byVar: "var " elif param.bySink: "sink " else: ""
+        typeName = nimType(param.typeSymbol, names)
+      let explicitNil = nilParams.len > 0 and index == nilParams[0]
+      let declarationType =
+        if explicitNil: "typeof(nil)"
+        elif index in nilParams: modifier & "(" & typeName & " | typeof(nil))"
+        else: modifier & typeName
+      if typesOnly:
+        parts.add declarationType
+        continue
+      var declaration = nimIdentifier(param.name) & ": " & declarationType
+      if includeDefaults and not explicitNil:
+        if param.defaultValue.len > 0:
+          declaration.add " = "
+          if param.defaultIsEnum:
+            declaration.add typeName & "." & nimIdentifier(param.defaultValue)
+          else:
+            declaration.add param.defaultValue
+        elif index < defaults.len and defaults[index].len > 0:
+          if defaults[index] == "nil":
+            # An opaque reference's nil converter may live in another header.
+            declaration.add " = system.default(" & typeName & ")"
+          else:
+            declaration.add " = " & defaults[index]
+      parts.add declaration
+    result = parts.join("; ")
 
 proc arguments(procInfo: NativeProc): string =
   result = procInfo.params.mapIt(nimIdentifier(it.name)).join(", ")
@@ -825,10 +894,11 @@ proc iteratorLocalName(proc_info: NativeProc, stem: string): string =
     result.add "Local"
 
 proc returnDeclaration(proc_info: NativeProc, names: Table[string, string]): string =
-  let return_type = nimType(proc_info.returnTypeSymbol, names)
-  if return_type.len > 0:
-    result = ": " & (if proc_info.returnByVar: "var "
-                     elif proc_info.returnByLent: "lent " else: "") & return_type
+  withTypeContext("return type of " & routineContext(proc_info)):
+    let return_type = nimType(proc_info.returnTypeSymbol, names)
+    if return_type.len > 0:
+      result = ": " & (if proc_info.returnByVar: "var "
+                       elif proc_info.returnByLent: "lent " else: "") & return_type
 
 proc defaultAlias(items: var seq[string], key, prefix: string): string =
   var index = items.find(key)
