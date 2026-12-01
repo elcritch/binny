@@ -1,7 +1,6 @@
 # Configuration for sframe_stack_example.nim
 
 switch("cc", "gcc")
-switch("path", "..")
 switch("stackTrace", "off")
 switch("debugger", "native")
 switch("define", "release")

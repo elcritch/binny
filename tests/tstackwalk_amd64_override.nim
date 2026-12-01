@@ -1,6 +1,6 @@
 import std/[unittest, os, osproc, strutils, strformat, sequtils]
 
-# This test builds and runs examples/stackwalk_amd64_nim.nim (which enables
+# This test builds and runs examples/stack_frames/stackwalk_amd64_override.nim (which enables
 # the Nim stacktrace override), then validates that the printed backtrace
 # contains the expected deep0..deep7 functions in order.
 
@@ -12,7 +12,7 @@ proc buildExample(exeOut: string): bool =
   # Compile the example with its per-file .nims settings and a fixed output.
   let testBinDir = splitFile(getAppFilename()).dir
   let rootDir = parentDir(testBinDir)
-  let src = rootDir / "examples/stackwalk_amd64_override.nim"
+  let src = rootDir / "examples/stack_frames/stackwalk_amd64_override.nim"
   let outPath = exeOut
   let cmd = fmt"nim c --opt:none -d:noinlining -o:{outPath} {src}"
   let (code, outp) = runCmd(cmd)
@@ -47,7 +47,7 @@ when defined(amd64):
     test "Printed backtrace contains deep0..deep7 in order":
       let testBinDir = splitFile(getAppFilename()).dir
       let rootDir = parentDir(testBinDir)
-      let exePath = rootDir / "examples/stackwalk_amd64_override_test"
+      let exePath = rootDir / "examples/stack_frames/stackwalk_amd64_override_test"
       check buildExample(exePath)
 
       let (code, runOut) = runExample(exePath)

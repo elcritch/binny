@@ -10,7 +10,7 @@
 #include <string.h>
 
 /* Include sframe headers */
-#include "deps/binutils-gdb/include/sframe-api.h"
+#include <sframe-api.h>
 
 int main()
 {

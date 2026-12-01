@@ -3,6 +3,7 @@
 # build_sframe_example.sh - Script to build libsframe and the example program
 
 set -e
+cd "$(dirname "$0")"
 
 echo "Building libsframe and stack tracing example"
 echo "============================================="
