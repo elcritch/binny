@@ -1215,19 +1215,40 @@ proc publicRoutineSymbols*(
   proc location(routine: NativeExportSymbol): RoutineLocation =
     (routine.nifSymbol.semanticName, routine.declarationFile, routine.expansionFile,
      routine.sourceLine, routine.sourceColumn, routine.expansionLine, routine.expansionColumn)
+  proc genericLocation(routine: NativeExportSymbol): RoutineLocation =
+    # Concrete instances retain the name position but not the expansion site.
+    result = routine.location
+    result.expansionFile = ""
+    result.expansionLine = 0
+    result.expansionColumn = 0
   var locationCounts = initCountTable[RoutineLocation]()
+  var genericLocationCounts = initCountTable[RoutineLocation]()
   for routine in result:
-    if routine.genericOrigin.len == 0: locationCounts.inc routine.location
+    if routine.genericOrigin.len == 0:
+      locationCounts.inc routine.location
+      genericLocationCounts.inc routine.genericLocation
+  if generic_instances.len > 0:
+    # Generic declarations are absent from the runtime routine list. Count
+    # their origins, including overloads the producer did not instantiate.
+    for origin in generic_origins.keys:
+      let
+        declaration = evidence.originDeclaration(origin)
+        position = declaration.rawLineInfo
+      genericLocationCounts.inc (origin.semanticName, declaration.lineInfoFile, "",
+        int(position.line), int(position.col), 0, 0)
   result = applyExportConfig(
     result, sourceRoot, compilerPaths, exportConfig, matchesParameters, matched_exclusions
   )
   result.rejectForbiddenExceptions(sourceRoot, exportConfig)
   for routine in result.mitems:
-    if routine.genericOrigin.len == 0 and locationCounts[routine.location] > 1:
+    let generic_instance = routine.genericOrigin.len > 0
+    if (generic_instance and genericLocationCounts[routine.genericLocation] > 1) or
+        (not generic_instance and locationCounts[routine.location] > 1):
       loadEvidence()
       routine.matchParameterTypes = true
       routine.overloadParameters = evidence.overloadParameterTypes(
-        evidence.originDeclaration(routine.nifSymbol), routine.genericSources)
+        if generic_instance: concrete_declarations[routine.nifSymbol]
+        else: evidence.originDeclaration(routine.nifSymbol), routine.genericSources)
   var signatures: Table[string, string]
   for routine in result:
     if routine.genericOrigin.len == 0: continue
@@ -1765,6 +1786,10 @@ proc binnySameParameters(candidate, expected: NimNode): bool {.compileTime.} =
       inc position
   result = position == wanted.len
 
+template binnyTrySpecialize(candidate: untyped): untyped =
+  when compiles(candidate): candidate
+  else: nil
+
 proc binnyCatch(body: NimNode): NimNode {.compileTime.} =
   when declared(binnyPendingException):
     result = quote do:
@@ -2023,9 +2048,14 @@ proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
         keepMacro = "binnyExportInline" & $index
         exportName = result[routine.thunkKey].getStr
         thunk_builder = if routine.iteratorRoutine: "binnyIteratorFactory" else: "binnyInlineThunk"
-      let macroParameter = if routine.matchParameterTypes: "expected: typed" else: ""
+      let
+        match_specialization = routine.matchParameterTypes and routine.genericOrigin.len > 0
+        macroParameter = if routine.matchParameterTypes: "expected: typed" else: ""
       content.add "\nmacro " & keepMacro & "(" & macroParameter & "): untyped =\n"
-      content.add "  result = newStmtList()\n"
+      if match_specialization:
+        content.add "  result = newCall(bindSym(\"binnySpecialize" & $index & "\"), expected)\n"
+      else:
+        content.add "  result = newStmtList()\n"
       content.add "  for symbol in bindSym(" & name.nimStringLiteral & ", brForceOpen):\n"
       content.add "    let implementation = symbol.getImpl\n"
       content.add "    if implementation.kind notin {nnkProcDef, nnkFuncDef, " &
@@ -2035,7 +2065,7 @@ proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
       let declarationFile = if routine.declarationFile.len > 0: routine.declarationFile else: source
       content.add "    if binnyOwnedBy(symbol, " & source.nimStringLiteral & ") and\n"
       content.add "        position.filename == " & declarationFile.nimStringLiteral & " and\n"
-      if routine.matchParameterTypes:
+      if routine.matchParameterTypes and not match_specialization:
         content.add "        binnySameParameters(symbol, expected) and\n"
       if routine.expansionFile.len > 0:
         content.add "        implementation.lineInfoObj.filename == " & routine.expansionFile.nimStringLiteral & " and\n"
@@ -2050,22 +2080,40 @@ proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
         content.add "      var specialization = newTree(nnkBracketExpr, symbol)\n"
         for argument in routine.genericArguments:
           content.add "      specialization.add parseExpr(" & argument.nimStringLiteral & ")\n"
-        content.add "      result.add newCall(bindSym(" & specialization_macro.nimStringLiteral &
-          "), specialization)\n"
+        if match_specialization:
+          content.add "      result.add newCall(bindSym(\"binnyTrySpecialize\"), specialization)\n"
+        else:
+          content.add "      result.add newCall(bindSym(" & specialization_macro.nimStringLiteral &
+            "), specialization)\n"
       else:
         content.add "      result.add " & thunk_builder & "(symbol, " &
           exportName.nimStringLiteral & ", " & $routine.mayRaise & ")\n"
-      content.add "  if result.len != 1:\n"
-      content.add "    error(" & ("cannot identify native export " &
-        routine.nifSymbol).nimStringLiteral & ")\n"
+      if not match_specialization:
+        content.add "  if result.len != 1:\n"
+        content.add "    error(" & ("cannot identify native export " &
+          routine.nifSymbol).nimStringLiteral & ")\n"
       if routine.genericOrigin.len > 0:
         let specialization_macro = "binnySpecialize" & $index
         # Place the typed helper before the macro that binds it.
         let insertion = content.rfind("\nmacro " & keepMacro)
-        content.insert("\nmacro " & specialization_macro & "(symbol: typed): untyped =\n" &
-          "  result = " & thunk_builder & "(symbol, " & exportName.nimStringLiteral &
-            ", " & $routine.mayRaise & ")\n",
-          insertion)
+        var specialization = "\nmacro " & specialization_macro
+        if match_specialization:
+          # Compare concrete signatures after the compiler resolves each
+          # candidate; incompatible generic constraints yield nil instead.
+          specialization.add "(expected: typed, candidates: varargs[typed]): untyped =\n"
+          specialization.add "  result = newStmtList()\n"
+          specialization.add "  for symbol in candidates:\n"
+          specialization.add "    if symbol.kind == nnkSym and binnySameParameters(symbol, expected):\n"
+          specialization.add "      result.add " & thunk_builder & "(symbol, " &
+            exportName.nimStringLiteral & ", " & $routine.mayRaise & ")\n"
+          specialization.add "  if result.len != 1:\n"
+          specialization.add "    error(" & ("cannot identify native export " &
+            routine.nifSymbol).nimStringLiteral & ")\n"
+        else:
+          specialization.add "(symbol: typed): untyped =\n"
+          specialization.add "  result = " & thunk_builder & "(symbol, " &
+            exportName.nimStringLiteral & ", " & $routine.mayRaise & ")\n"
+        content.insert(specialization, insertion)
       if routine.matchParameterTypes:
         var parameters: seq[string]
         for i, typ in routine.overloadParameters: parameters.add "p" & $i & ": " & typ

@@ -59,6 +59,13 @@ block converted_varargs:
 block wildcard_generic_instance:
   doAssert firstValue([6, 7]) == 6
 
+block same_position_generic_overloads:
+  doAssert sharedValue(5) == 15
+  doAssert sharedValue(@[6]) == 26
+  doAssert sharedValue([7], 30) == 37
+  var value = 8.0
+  doAssert sharedValue(addr value) == 48
+
 block cross_module_inline_instances:
   doAssert inlineDirect(20) == 21
   doAssert inlineIncluded(20) == 22

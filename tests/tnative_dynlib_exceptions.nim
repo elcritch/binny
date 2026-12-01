@@ -88,6 +88,7 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     doAssert "varargs[ExternalValue, toExternalValue]" in generated
     doAssert "varargs[string, `$`]" in generated
     doAssert "proc firstValue*" in generated
+    doAssert generated.count("proc sharedValue*") == 4
     doAssert "HiddenValue" notin generated
     if backend == "c":
       doAssert "iterator valuesThenFail*" in generated

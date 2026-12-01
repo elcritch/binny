@@ -1,6 +1,36 @@
 import portable/[math, types]
 import std/times as clock
+import std/macros
 import inline_instances
+
+macro sharedGenericOverloads(declaration: untyped): untyped =
+  result = quote do:
+    proc sharedValue*[T](value: T): int = int(value) + 10
+    proc sharedValue*[T](values: seq[T]): int = int(values[0]) + 20
+    proc sharedValue*[T](values: openArray[T], offset: int): int = int(values[0]) + offset
+    proc sharedValue*[T: SomeFloat](value: ptr T): int = int(value[]) + 40
+    proc sharedValue*[T](kind: typedesc[T]): int = sizeof(T)
+  for routine in result:
+    routine[0][1].copyLineInfo(declaration)
+
+sharedGenericOverloads:
+  proc sharedValue*[T](value: T): int
+
+static:
+  let overloads = bindSym("sharedValue", brForceOpen)
+  doAssert overloads.len == 5
+  let position = overloads[0].getImpl[0].lineInfoObj
+  doAssert position.line > 0
+  for symbol in overloads:
+    doAssert symbol.getImpl[0].lineInfoObj == position
+    doAssert symbol.getImpl[2].kind == nnkGenericParams
+
+doAssert sharedValue(1) == 11
+doAssert sharedValue(@[2]) == 22
+doAssert sharedValue([3], 30) == 33
+var pointed_value = 4.0
+doAssert sharedValue(addr pointed_value) == 44
+doAssert sharedValue(int) == sizeof(int)
 
 proc doubleValue*(value: int): int {.raises: [].} =
   value * 2
