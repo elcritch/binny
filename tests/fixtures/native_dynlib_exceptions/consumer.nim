@@ -37,6 +37,19 @@ block raising_imported_default:
     doAssert error.msg == "250 42"
   doAssert caught
 
+block raising_library_default:
+  doAssert positionValue() == 42
+  doAssert positionValue(7) == 7
+  doAssert defaultPosition("overload") == "overload"
+  var caught = false
+  try:
+    discard failingPosition()
+  except ValueError as error:
+    caught = true
+    doAssert error.msg == "default failed"
+  doAssert caught
+  doAssert positionValue() == 42
+
 block managed_result_failure:
   doAssertRaises ValueError:
     discard maybeText(true)

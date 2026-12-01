@@ -23,7 +23,8 @@ type
 
   NativeTypeImport* = object
     ## Reuses a type declared by an imported Nim module. ``name`` is the
-    ## unqualified ABI type name and ``module`` is its Nim import path.
+    ## unqualified ABI type name, or ``*`` for public types owned by ``source``.
+    ## ``module`` is the consumer's Nim import path.
     name*: string
     module*: string
     source*: string ## Optional producer or ``$pkg/`` ownership selector, with ``*`` globs.
@@ -45,7 +46,8 @@ type
 
   NativeDefaultImport* = object
     ## Allows a public constant or routine used in a default to be referenced
-    ## from a client-safe module. Selects its original source and Nim name.
+    ## from a client-safe module. Selects its original source and Nim name,
+    ## or ``*`` for all public constants and routines declared there.
     name*, source*, module*: string
 
   NativeBindingModule* = object
@@ -137,10 +139,12 @@ func importType*(name, module: string, exported = true, source = "",
     subclassable = false, standIn = false): NativeTypeImport =
   ## Selects a generated type to reuse from an imported Nim module.
   ## Set ``exported`` to false to keep it private to the generated module.
-  ## An empty ``module`` is inferred from ``source``.
+  ## An empty ``module`` is inferred from ``source`` for exact type names.
+  ## A ``*`` selection requires both ``module`` and ``source``.
   NativeTypeImport(
     name: name,
-    module: (if module.len > 0: module else: moduleFromSource(source)).replace('\\', '/'),
+    module: (if module.len > 0 or name == "*": module
+             else: moduleFromSource(source)).replace('\\', '/'),
     exported: exported, source: source.replace('\\', '/'),
     subclassable: subclassable or standIn, standIn: standIn,
   )
@@ -187,6 +191,13 @@ proc validateTypeImport(typeImport: NativeTypeImport, description: string) =
     fail(description & " has an empty type name")
   if '`' in typeImport.name or '.' in typeImport.name or '/' in typeImport.name:
     fail(description & " names must be unqualified and omit backticks: " & typeImport.name)
+  if '*' in typeImport.name and typeImport.name != "*":
+    fail(description & " name must be exact or *: " & typeImport.name)
+  if typeImport.name == "*":
+    if typeImport.source.len == 0 or typeImport.module.len == 0:
+      fail(description & " module glob requires a module and declaring source")
+    if typeImport.standIn or typeImport.subclassable:
+      fail(description & " module glob cannot select stand-in or subclassable types")
   if typeImport.module.len == 0 and not typeImport.standIn:
     fail(description & " has an empty module name; give a module or a .nim source it can be inferred from")
   if typeImport.standIn and typeImport.source.len == 0:
@@ -250,8 +261,8 @@ proc validateNativeExportConfig*(config: NativeExportConfig) =
     let description = "native default import[" & $index & "]"
     importType(defaultImport.name, defaultImport.module, source = defaultImport.source).
       validateTypeImport(description)
-    if defaultImport.source.len == 0 or '*' in defaultImport.name:
-      fail(description & " requires a source and an exact symbol name")
+    if defaultImport.source.len == 0 or defaultImport.module.len == 0:
+      fail(description & " requires a source and module")
   for opaque in config.opaqueTypes:
     if opaque.name.len == 0 or '`' in opaque.name or '*' in opaque.name or
         '.' in opaque.name or '/' in opaque.name or opaque.source.isAbsolute:

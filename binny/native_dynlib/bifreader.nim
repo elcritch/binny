@@ -1250,20 +1250,32 @@ proc readParamDefault(
     if not literal.cursorIsNil:
       param.defaultValue = $literal.intVal
 
-proc defaultRoutineOrigin(node: Cursor, context: NativeDefaultContext): string =
+proc defaultSymbol(node: Cursor): string =
   if node.kind == Symbol:
-    let symbol = node.symName
-    result = context.systemInstances.getOrDefault(symbol, symbol)
+    result = node.symName
   elif node.tagIs("sd"):
+    let symbol = node.findChildKind(SymbolDef)
+    if not symbol.cursorIsNil:
+      result = symbol.symName
+
+proc defaultRoutineOrigin(node: Cursor, context: NativeDefaultContext): string =
+  if node.tagIs("sd"):
     result = node.instantiatedFrom()
+  if result.len == 0:
+    let symbol = defaultSymbol(node)
+    result = context.systemInstances.getOrDefault(symbol, symbol)
 
 proc readDefaultExpr(
     value: Cursor, context: NativeDefaultContext, layouts: Table[string, AbiTypeEntry]
 ): NativeDefault =
   if not value.hasMore:
     return
-  if value.kind == Symbol:
-    let symbol = value.symName
+  if value.tagIs("nflags"):
+    var expression = value.childCursor()
+    expression.skip # Flags wrap symbols without an expression type slot.
+    return readDefaultExpr(expression, context, layouts)
+  if value.kind == Symbol or value.tagIs("sd"):
+    let symbol = defaultSymbol(value)
     let name = symbolBase(symbol)
     if symbolModule(symbol) == context.systemModule and name in ["true", "false"]:
       return NativeDefault(kind: ndLiteral, value: name)
@@ -1371,7 +1383,7 @@ proc readDefaultExpr(
   of "call", "command":
     if not parts.hasMore:
       return
-    let symbol = if parts.kind == Symbol: parts.symName else: ""
+    let symbol = defaultSymbol(parts)
     let origin = defaultRoutineOrigin(parts, context)
     let name = symbolBase(origin)
     parts.skip
@@ -2196,6 +2208,19 @@ proc applyTypeImports(
 
   for typeImport in typeImports:
     let selector = includeProc(typeImport.name, typeImport.source)
+    if typeImport.name == "*":
+      for typ in api.types.mitems:
+        if not typ.privateContractType and typ.kind != ntImportedGeneric and
+            selector.matchesNativeSource(
+              moduleSources.getOrDefault(symbolModule(typ.nifSymbol)), sourceRoot,
+              compilerPaths, typ.name):
+          typ.applyTypeImport(typeImport, layouts)
+      for typ in unmaterializedTypes.mitems:
+        if not typ.privateContractType and selector.matchesNativeSource(
+            moduleSources.getOrDefault(symbolModule(typ.nifSymbol)), sourceRoot,
+            compilerPaths, typ.name):
+          typ.applyTypeImport(typeImport, layouts)
+      continue
     var typeImport = typeImport
     let abiIndex = matchingType(api.types, selector)
     if abiIndex >= 0:
@@ -2237,20 +2262,26 @@ proc configuredGenericImports(
   for module in modules:
     sources[module.identity] = module.sourcePath
   let paths = nativeCompilerSearchPaths(nimcacheDir)
+  var realizedHeads: HashSet[string]
+  for layout in layouts.values:
+    realizedHeads.incl layout.genericTypeSymbol
   var imports_by_head: Table[string, NativeTypeImport]
   for item in imports:
     var matched = ""
     for type_id, symbol in heads:
-      if symbolBase(symbol) == item.name and
+      let name = symbolBase(symbol)
+      if (item.name == "*" and type_id in realizedHeads or name == item.name) and
           includeProc(item.name, item.source).matchesNativeSource(
-            sources[symbolModule(symbol)], sourceRoot, paths, item.name
+            sources[symbolModule(symbol)], sourceRoot, paths, name
           ):
-        if matched.len > 0 and matched != symbol:
+        if item.name != "*" and matched.len > 0 and matched != symbol:
           fail("native type import " & item.name &
             " matches more than one ABI type; specify its producer source")
         matched = symbol
-        imports_by_head[type_id] = item
-    if matched.len == 0:
+        var concreteImport = item
+        concreteImport.name = name
+        imports_by_head[type_id] = concreteImport
+    if matched.len == 0 or item.name == "*":
       result.add item
     else:
       for typ in concrete:
@@ -2294,6 +2325,17 @@ proc importedTypeSymbols(
   for layout in layouts.values:
     if layout.kind == "ref" and layout.elementTypeSymbol in result:
       result[layout.typeSymbol] = true
+
+proc collectImportedDefaultTypes(
+    expression: NativeDefault, imported: Table[string, bool],
+    required: var Table[string, bool],
+) =
+  if expression.isNil:
+    return
+  if expression.typeSymbol in imported:
+    required[expression.typeSymbol] = true
+  for child in expression.children:
+    collectImportedDefaultTypes(child, imported, required)
 
 func objectPayload(
     symbol: string, layouts: Table[string, AbiTypeEntry], requireRef = false
@@ -2427,6 +2469,10 @@ proc buildNativeApi(
         if symbolModule(origin) == defaults.systemModule:
           defaults.systemInstances[nifSymbol] = origin
       let inspectDeclaration = visibility == ivExported or nifSymbol in contractTypeSymbols
+      if not declaration.findChildTag("enumfield").cursorIsNil:
+        let enumType = declaration.findChildKind(Symbol)
+        if not enumType.cursorIsNil:
+          defaults.enums[nifSymbol] = enumType.symName
       if inspectDeclaration:
         if not declaration.findChildTag("type").cursorIsNil and
             not declaration.findChildTag("type0").cursorIsNil:
@@ -2439,7 +2485,7 @@ proc buildNativeApi(
               if not type_id.cursorIsNil:
                 if moduleId in stdContainerModules:
                   std_container_symbols[type_id.symName] = nifSymbol
-                if is_generic:
+                if is_generic and visibility == ivExported:
                   generic_heads[type_id.symName] = nifSymbol
           collectStdContainers(
             declaration, stdContainerModules, layouts, importedGenericTypes,
@@ -2886,8 +2932,9 @@ proc buildNativeApi(
         var source = bif.load(module.bifPath)
         for symbol, visibility, declaration in source.declarations:
           if visibility == ivExported and symbolModule(symbol) == module.identity and
-              symbolBase(symbol) == config.name and declaration.tagIs("sd") and
-              ["const", "proc", "func", "converter"].anyIt(
+              (config.name == "*" or symbolBase(symbol) == config.name) and
+              declaration.tagIs("sd") and
+              ["const", "proc", "func", "converter", "method"].anyIt(
                 not declaration.findChildTag(it).cursorIsNil):
             let previous = defaults.imports.getOrDefault(symbol)
             if previous.len > 0 and previous != config.module:
@@ -2897,8 +2944,7 @@ proc buildNativeApi(
     for member in layout.enumValues:
       defaults.enums[member.nifSymbol] = layout.typeSymbol
   for item in description.procs:
-    if not item.mayRaise:
-      defaults.routines[item.nifSymbol] = true
+    defaults.routines[item.nifSymbol] = true
 
   # Stand-in field defaults are typed expressions like parameter defaults.
   for typ in result.types.mitems:
@@ -3040,6 +3086,22 @@ proc buildNativeApi(
       )
   for symbol in signatureTypeSymbols.keys:
     requiredTypes[symbol] = true
+
+  # A client routine's filled arguments can name an imported type that no
+  # exported signature uses. Keep its original declaration for the default.
+  var importedDefaultTypes = importedTypeSymbols(result, layouts)
+  for typ in unmaterializedTypes:
+    if typ.imported:
+      importedDefaultTypes[typ.typeId] = true
+      importedDefaultTypes[typ.nifSymbol] = true
+      for symbol in typ.equivalentTypeSymbols:
+        importedDefaultTypes[symbol] = true
+  for routine in result.procs:
+    for param in routine.params:
+      collectImportedDefaultTypes(param.defaultExpr, importedDefaultTypes, requiredTypes)
+  for typ in result.types:
+    for field in typ.standInDefaultExprs:
+      collectImportedDefaultTypes(field[1], importedDefaultTypes, requiredTypes)
 
   collectReferencedApiDependencies(
     result.types, layouts, requiredTypes, skipInternalTypes, opaqueTypes

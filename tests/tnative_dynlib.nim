@@ -186,6 +186,30 @@ block native_export_config_rejects_invalid_type_imports:
   doAssertRaises NativeExportConfigError:
     discard initNativeExportConfig(typeImports = [importType("Rect", "bumpy", source = "/bad")])
 
+block native_module_import_globs:
+  let config = initNativeExportConfig(
+    typeImports = [importType("*", "values", exported = false, source = "$pkg/values.nim")],
+    defaultImports = [importDefault("*", "$pkg/values.nim", "values")],
+  )
+  doAssert not config.typeImports[0].exported
+  for name in ["Some*", "*Value"]:
+    doAssertRaises NativeExportConfigError:
+      discard initNativeExportConfig(typeImports = [importType(name, "values", source = "values.nim")])
+    doAssertRaises NativeExportConfigError:
+      discard initNativeExportConfig(defaultImports = [importDefault(name, "values.nim", "values")])
+  doAssertRaises NativeExportConfigError:
+    discard initNativeExportConfig(typeImports = [importType("*", "values")])
+  doAssertRaises NativeExportConfigError:
+    discard initNativeExportConfig(typeImports = [importType("*", "", source = "values.nim")])
+  doAssertRaises NativeExportConfigError:
+    discard initNativeExportConfig(defaultImports = [importDefault("*", "", "values")])
+  doAssertRaises NativeExportConfigError:
+    discard initNativeExportConfig(defaultImports = [importDefault("*", "values.nim", "")])
+  for standIn in [false, true]:
+    doAssertRaises NativeExportConfigError:
+      discard initNativeExportConfig(typeImports = [
+        importType("*", "values", source = "values.nim", subclassable = true, standIn = standIn)])
+
 block native_export_config_rejects_backticks:
   doAssertRaises NativeExportConfigError:
     discard initNativeExportConfig([excludeProc("`foo=`")])

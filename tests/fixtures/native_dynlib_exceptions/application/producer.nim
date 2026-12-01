@@ -60,8 +60,21 @@ proc doubleValue*(value: int): int {.raises: [].} =
 proc failValue*(message: string): int =
   raise newException(ValueError, message)
 
-proc failAfter*(duration = clock.initDuration(milliseconds = 250), position = doubleValue(21)) =
+proc initPosition*(value = 21): int = doubleValue(value)
+
+proc failAfter*(duration = clock.initDuration(milliseconds = 250), position = initPosition()) =
   raise newException(ValueError, $clock.inMilliseconds(duration) & " " & $position)
+
+proc defaultPosition*(value = 21, shouldFail = false): int =
+  if shouldFail:
+    raise newException(ValueError, "default failed")
+  value * 2
+
+proc defaultPosition*(value: string): string = value
+
+proc positionValue*(position = defaultPosition()): int = position
+
+proc failingPosition*(position = defaultPosition(shouldFail = true)): int = position
 
 proc toExternalValue*(amount: int): ExternalValue =
   ExternalValue(amount: amount)

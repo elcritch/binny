@@ -254,6 +254,25 @@ instead of redeclaring it. Binny checks that the layouts match.
 `$pkg/` or plain relative `source`. Set `"export": false` to keep an import
 private to the bindings.
 
+For a whole value module, use `"name": "*"` with both `source` and `module`:
+
+```json
+{
+  "typeImports": [
+    {"name": "*", "source": "core/types.nim", "module": "mylib/core/types"}
+  ],
+  "defaultImports": [
+    {"name": "*", "source": "themes/stylevalues.nim", "module": "mylib/themes/stylevalues"}
+  ]
+}
+```
+
+The glob reuses public types declared in that source and allows public routines
+and constants from it in defaults, as needed by the bindings. Source selectors
+also accept `$pkg/` paths and globs. Type imports re-export each needed type by
+default; `"export": false` keeps them private. Default imports do not re-export
+the module. Use exact type names for `standIn` and `subclassable` selections.
+
 ### Subclass library classes
 
 Select a `ref object` base as a stand-in:
@@ -399,8 +418,10 @@ declarations have private prerequisites.
 
 Generated procedures and iterators keep portable defaults such as numbers,
 strings, `nil`, empty arrays and sequences, empty object constructors, enum
-members, sets and conversions. A default can call a selected non-raising
-library procedure, and Binny binds the exact overload.
+members, sets and conversions. A default can call a selected library procedure,
+and Binny binds the exact overload and checks bridged exceptions when needed.
+Calls with the callee's own defaults keep the compiler-filled arguments when
+every argument can be rendered; otherwise the enclosing default is omitted.
 When a default names a constant or function from a module consumers can
 compile, allow it with `defaultImports`:
 

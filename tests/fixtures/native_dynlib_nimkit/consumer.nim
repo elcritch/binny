@@ -88,6 +88,25 @@ block named_set_field:
   view.xAccessibilityTraits.incl atHeader
   doAssert atHeader in view.xAccessibilityTraits
 
+block consumer_value_module:
+  # Both imports refer to the same enum, object and named set declarations.
+  let role: StyleRole = styleRole()
+  let value = StyleInsets(amount: 4, role: role)
+  doAssert styleAmount(value) == 4
+  doAssert styleAmount() == DefaultInset
+  doAssert role == srButton
+  doAssert hasViewRole() and hasViewRole(StyleRoles({srView, srButton}))
+  doAssert styleValue(StyleValue[int](value: 12)) == 12
+  doAssert constantInset() == DefaultInset
+  doAssert paginate() == 7
+  doAssert paginate(initTextOptions(9)) == 9
+  let view = newView(rect(0, 0, 1, 1))
+  view.xStyle = value
+  doAssert view.xStyle.amount == 4
+  doAssert view.xStyleRoles == {srView}
+  static: doAssert not compiles(unsupportedStyleDefault())
+  doAssert unsupportedStyleDefault(6) == 6
+
 block animations:
   # PauseAnimation is an inferred opaque subclass of the opaque Animation.
   let pause = newPauseAnimation(1.0)

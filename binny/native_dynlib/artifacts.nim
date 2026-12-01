@@ -1219,7 +1219,7 @@ proc generateRoutineDeclarations*(
   if include_system_import:
     result.add allRoutines.systemImport
   for routine in allRoutines.procs:
-    if not routine.mayRaise and not routine.iteratorRoutine and not routine.borrowedRoutine and
+    if not routine.iteratorRoutine and not routine.borrowedRoutine and
         routine.returnTypeSymbol.len > 0:
       context.eligibleRoutines[routine.nifSymbol] = routine
   let nilOverloads = explicitNilOverloads(allRoutines, names)
@@ -1246,12 +1246,19 @@ proc generateRoutineDeclarations*(
         formals.add iteratorLocalName(procInfo, "binnyStop") & ": bool"
       result.add "type BinnyIterator" & $index & " = iterator(" & formals &
         ")" & returnDeclaration(procInfo, names) & " {.closure.}\n\n"
+  for index, symbol in context.routines:
+    let routine = context.eligibleRoutines[symbol]
+    if routine.mayRaise:
+      result.add "\nproc binnyDefaultProc" & $index & "(" & params(routine, names) & ")" &
+        returnDeclaration(routine, names) & "\n"
   result.add "\n{.push dynlib: nativeLibrary.}\n"
   for index, symbol in context.routines:
     let routine = context.eligibleRoutines[symbol]
-    result.add "\nproc binnyDefaultProc" & $index & "(" & params(routine, names) & ")" &
+    let helper = if routine.mayRaise: "binnyDefaultNativeProc" else: "binnyDefaultProc"
+    result.add "\nproc " & helper & $index & "(" & params(routine, names) & ")" &
       returnDeclaration(routine, names) & " {.importc: " & routine.cSymbol.escape & ".}\n"
-  let hasRaisingProcs = api.procs.anyIt(it.mayRaise)
+  let hasRaisingProcs = api.procs.anyIt(it.mayRaise) or
+    context.routines.anyIt(context.eligibleRoutines[it].mayRaise)
   if hasRaisingProcs:
     if api.exceptionBridgeSymbol.len == 0:
       raise newException(
@@ -1289,6 +1296,21 @@ proc generateRoutineDeclarations*(
     result.add "\nproc binnyCheckPendingException() =\n"
     result.add "  let error = binnyTakePendingException()\n"
     result.add "  if error != nil:\n    raise error\n"
+  for index, symbol in context.routines:
+    let routine = context.eligibleRoutines[symbol]
+    if routine.mayRaise:
+      result.add "\nproc binnyDefaultProc" & $index & "(" & params(routine, names) & ")" &
+        returnDeclaration(routine, names) & " =\n"
+      let invocation = "binnyDefaultNativeProc" & $index & "(" & routine.arguments & ")"
+      if routine.returnByVar or routine.returnByLent:
+        let value = iteratorLocalName(routine, "binnyResult")
+        result.add "  let " & value & " = " &
+          (if routine.returnByVar: "addr " else: "unsafeAddr ") & invocation & "\n"
+        result.add "  binnyCheckPendingException()\n"
+        result.add "  result = " & value & "[]\n"
+      else:
+        result.add "  result = " & invocation & "\n"
+        result.add "  binnyCheckPendingException()\n"
   for index, procInfo in api.procs:
     if procInfo.mayRaise and not procInfo.iteratorRoutine:
       let returnDecl = returnDeclaration(procInfo, names)

@@ -209,14 +209,15 @@ proc sharedImport(source, sourceRoot, libraryRoot, name: string, isType: bool,
     compilerPaths: seq[string], config: NativeExportConfig): string =
   if isType:
     for item in config.typeImports:
-      if item.name == name and ((item.source.len > 0 and
+      if (item.name == name or item.name == "*") and ((item.source.len > 0 and
           includeProc(name, item.source).matchesNativeSource(
             source, sourceRoot, compilerPaths, name)) or
           (item.source.len == 0 and source.splitFile.name == item.module.extractFilename)):
         return item.module
   else:
     for item in config.defaultImports:
-      if item.name == name and includeProc(name, item.source).matchesNativeSource(
+      if (item.name == name or item.name == "*") and
+          includeProc(name, item.source).matchesNativeSource(
           source, sourceRoot, compilerPaths, name):
         return item.module
   result = standardImport(source, libraryRoot)
