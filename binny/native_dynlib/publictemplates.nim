@@ -262,7 +262,7 @@ proc renderProjectedTemplate*(evidence: TemplateEvidence, sourceRoot: string,
     if id notin modules:
       return
     if id notin moduleCache:
-      moduleCache[id] = bif.load(modules[id].bifPath)
+      moduleCache[id] = loadNativeBif(modules[id].bifPath)
     for name, visibility, declaration in moduleCache[id].declarations:
       if name == symbol and declaration.tagIs("sd"):
         return declarationEvidence(declaration, visibility == ivExported)
@@ -305,7 +305,7 @@ proc renderProjectedTemplate*(evidence: TemplateEvidence, sourceRoot: string,
         result.typeSymbols.addUnique symbol
       else:
         if symbol.semanticModule notin moduleCache:
-          moduleCache[symbol.semanticModule] = bif.load(modules[symbol.semanticModule].bifPath)
+          moduleCache[symbol.semanticModule] = loadNativeBif(modules[symbol.semanticModule].bifPath)
         for declarationName, visibility, declaration in moduleCache[symbol.semanticModule].declarations:
           if visibility == ivExported and declaration.tagIs("sd"):
             let evidence = declarationEvidence(declaration, true)

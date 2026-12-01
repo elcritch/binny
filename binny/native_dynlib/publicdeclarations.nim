@@ -105,7 +105,7 @@ proc selectedPublicNativeDeclarations*(nimcacheDir, sourceRoot, sourcePath: stri
   var matched = [newSeq[bool](config.includeTemplates.len),
     newSeq[bool](config.includeIterators.len)]
   for path in sorted(toSeq(activeSemanticBifPaths(nimcacheDir, sourcePath))):
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     let source = module.readModuleSource()
     let moduleName = path.splitFile.name.splitFile.name
     sources[moduleName] = (source, path)

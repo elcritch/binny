@@ -351,11 +351,18 @@ iterator semanticBifPaths*(nimcacheDir: string): string =
     for path in walkFiles(nimcacheDir / "*.s.bif"):
       yield path
 
+proc loadNativeBif*(path: string): BifModule =
+  ## Native binding generation revisits metadata across several passes.
+  ## Use owned tokens so completed passes release their buffers and pools.
+  let file = open(path, fmRead)
+  defer: close(file)
+  loadFromFile(file)
+
 proc findSemanticBifPath*(nimcacheDir, sourcePath: string): string =
   ## Finds the semantic BIF whose module source matches ``sourcePath``.
   let expected = normalizedAbsolutePath(sourcePath)
   for path in semanticBifPaths(nimcacheDir):
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     let candidate = module.readModuleSource()
     if candidate.len > 0 and normalizedAbsolutePath(candidate) == expected:
       return path
@@ -511,7 +518,7 @@ proc activeSemanticModules(nimcacheDir, mainSource: string): HashSet[string] =
     let identity = pending.pop()
     if identity in result: continue
     result.incl identity
-    var module = bif.load(paths[identity])
+    var module = loadNativeBif(paths[identity])
     var root = module.buf.beginRead()
     var child = root.childCursor()
     while child.hasMore:
@@ -744,7 +751,7 @@ proc inferNativeTypes*(
     let identity = bifModuleSuffix(path)
     if active.len > 0 and identity notin active:
       continue
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     let source = module.readModuleSource().normalizedAbsolutePath
     let sourcePaths = sourceSelectorPaths(source, sourceRoot, compilerPaths)
     for symbol, visibility, declaration in module.declarations:
@@ -849,7 +856,7 @@ proc nativeOpaqueExports*(
     let identity = bifModuleSuffix(path)
     if active.len > 0 and identity notin active:
       continue
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     let source = module.readModuleSource().normalizedAbsolutePath
     let sourcePaths = sourceSelectorPaths(source, sourceRoot, compilerPaths)
     for symbol, visibility, declaration in module.declarations:
@@ -1045,7 +1052,7 @@ proc publicRoutineSymbols*(
   proc loadEvidence() =
     if evidence.sources.len == 0:
       for path in paths:
-        var module = bif.load(path)
+        var module = loadNativeBif(path)
         evidence.addModule(module, bifModuleSuffix(path), module.readModuleSource())
 
   var return_type_exclusions: Table[string, string]
@@ -1094,7 +1101,7 @@ proc publicRoutineSymbols*(
     if mainSource.len > 0: mainSource else: recorded_source)
 
   for path in paths:
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     let source = module.readModuleSource()
     if source.len == 0:
       continue
@@ -1391,7 +1398,7 @@ proc nativeHookSymbols*(nimcacheDir, sourceRoot: string): seq[NativeHookSymbol] 
   paths.sort()
 
   for path in paths:
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     let source = module.readModuleSource()
     if source.len == 0:
       continue
@@ -1759,7 +1766,7 @@ proc resolveCNativeSymbols(
     var backendSource = symbol.sourcePath
     if backendModule != symbol.nifSymbol.semanticModule or symbol.genericOrigin.len > 0:
       if backendModule notin backendSources:
-        var module = bif.load(nimcacheDir / (backendModule & ".s.bif"))
+        var module = loadNativeBif(nimcacheDir / (backendModule & ".s.bif"))
         backendSources[backendModule] = module.readModuleSource()
       backendSource = backendSources[backendModule]
     let prefix = symbol.backendSymbol.cSymbolPrefix
@@ -2131,7 +2138,7 @@ macro binnyBaseObject(T: typedesc): untyped =
   if generic_modules.len > 0:
     var unresolved = generic_modules.len
     for path in semanticBifPaths(outputPath.parentDir):
-      var module = bif.load(path)
+      var module = loadNativeBif(path)
       let source = module.readModuleSource()
       if source.len == 0:
         continue

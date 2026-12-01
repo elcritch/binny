@@ -24,7 +24,7 @@ proc moduleInterfaces(
       let path = expandFilename(sourceRoot / source)
       wanted.mgetOrPut(path, @[]).add index
   for path in semanticBifPaths(nimcacheDir):
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     var root = module.buf.beginRead()
     let source = root.findChildTag("modulesrc").findChildKind(StrLit)
     if not source.cursorIsNil and source.strVal in wanted:
@@ -76,7 +76,7 @@ proc nativeDeclarations(
       else:
         facadeOwners[path] = index
   for path in sorted(toSeq(activeSemanticBifPaths(nimcacheDir, sourcePath))):
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     for name, _, declaration in module.declarations:
       if not name.startsWith(nativeNimDeclarationPrefix & "."):
         continue

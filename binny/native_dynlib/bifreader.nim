@@ -2017,7 +2017,7 @@ proc addAbiModule(
     if not fileExists(normalized):
       fail("semantic BIF not found: " & normalized)
     seenPaths[normalized] = true
-    modules.add bif.load(normalized)
+    modules.add loadNativeBif(normalized)
 
 proc loadBifModules(
     bifPath: string, description: BifNativeDescription
@@ -2101,7 +2101,7 @@ proc bifNativeDescription(
     if source.normalizedAbsolutePath.pathIsWithin(root):
       result.applicationModules.add identity
 
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     var parameters: Table[string, Cursor]
     for symbol, _, declaration in module.declarations:
       if declaration.tagIs("sd") and not declaration.findChildTag("param").cursorIsNil:
@@ -2929,7 +2929,7 @@ proc buildNativeApi(
     for config in defaultImports:
       let selector = includeProc(config.name, config.source)
       if selector.matchesNativeSource(module.sourcePath, sourceRoot, compilerPaths, config.name):
-        var source = bif.load(module.bifPath)
+        var source = loadNativeBif(module.bifPath)
         for symbol, visibility, declaration in source.declarations:
           if visibility == ivExported and symbolModule(symbol) == module.identity and
               (config.name == "*" or symbolBase(symbol) == config.name) and
@@ -3260,7 +3260,7 @@ proc buildNativeApi(
           typ.equivalentTypeSymbols.add layout.typeSymbol
 
 proc readModuleSource*(path: string): string =
-  var module = bif.load(path)
+  var module = loadNativeBif(path)
   var cursor = module.buf.beginRead()
   let sourceNode = cursor.findDescendantTag("modulesrc")
   let source = sourceNode.findChildKind(StrLit)
