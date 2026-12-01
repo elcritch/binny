@@ -75,6 +75,9 @@ proc styleAmount*(value: StyleInsets = insets()): float = value.amount
 
 proc styleRole*(role = srButton): StyleRole = role
 
+proc roleFlags*(role = srButton, enabled = true, hidden = false): string =
+  $role & " " & $enabled & " " & $hidden
+
 proc hasViewRole*(roles: StyleRoles = {srView}): bool = srView in roles
 
 proc styleValue*(value: StyleValue[int]): int = value.value

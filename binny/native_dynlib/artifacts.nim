@@ -110,6 +110,13 @@ func nimIdentifier*(value: string): string =
   else:
     "`" & value.replace("`", "") & "`"
 
+func enumValueExpression*(typeName, value: string): string =
+  ## Qualifies an enum member; `bool`'s members are the plain literals.
+  if typeName == "bool" or typeName.endsWith(".bool"):
+    value
+  else:
+    typeName & "." & nimIdentifier(value)
+
 func builtinTypeId*(symbol: string): string =
   if not symbol.startsWith("`t"):
     return
@@ -945,7 +952,7 @@ proc params(
         if param.defaultValue.len > 0:
           declaration.add " = "
           if param.defaultIsEnum:
-            declaration.add typeName & "." & nimIdentifier(param.defaultValue)
+            declaration.add enumValueExpression(typeName, param.defaultValue)
           else:
             declaration.add param.defaultValue
         elif index < defaults.len and defaults[index].len > 0:
@@ -1042,7 +1049,7 @@ proc renderDefault*(
     let name = knownTypeExpression(expr.typeSymbol, names)
     if name.len > 0:
       result =
-        if expr.kind == ndEnum: name & "." & nimIdentifier(expr.value)
+        if expr.kind == ndEnum: enumValueExpression(name, expr.value)
         else: name & "(" & children[0] & ")"
   of ndSet:
     result = "{" & children.join(", ") & "}"

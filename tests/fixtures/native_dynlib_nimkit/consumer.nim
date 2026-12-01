@@ -145,3 +145,7 @@ block qualifier_collisions:
   doAssert view.xQualifier == FieldQualifier.agents
 
 echo "nimkit consumer OK"
+
+block bool_defaults_after_enum:
+  doAssert roleFlags() == "srButton true false"
+  doAssert roleFlags(srButton, false, true) == "srButton false true"

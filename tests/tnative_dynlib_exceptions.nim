@@ -164,6 +164,7 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     doAssert "proc identityValue*" in generated
     doAssert "portable/types\n" in generated
     doAssert "varargs[ExternalValue, toExternalValue]" in generated
+    doAssert "enabled: bool = true" in generated, "bool defaults are plain literals"
     doAssert "varargs[string, `$`]" in generated
     doAssert "proc firstValue*" in generated
     doAssert generated.count("proc sharedValue*") == 4

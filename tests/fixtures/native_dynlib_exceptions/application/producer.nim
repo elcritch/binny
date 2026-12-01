@@ -89,6 +89,13 @@ proc sumPositive*(values: varargs[ExternalValue, toExternalValue]): int =
       raise newException(ValueError, "negative amount")
     result += value.amount
 
+type FlagKind* = enum
+  fkPlain
+  fkBold
+
+proc flagText*(kind = fkBold, enabled = true, hidden = false): string =
+  $kind & " " & $enabled & " " & $hidden
+
 proc joinTexts*(values: varargs[string, `$`]): string =
   for value in values:
     result.add value

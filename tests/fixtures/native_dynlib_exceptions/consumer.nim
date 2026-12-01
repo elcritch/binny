@@ -74,6 +74,10 @@ block raising_varargs:
   doAssertRaises ValueError:
     discard sumPositive(ExternalValue(amount: -1))
 
+block bool_defaults:
+  doAssert flagText() == "fkBold true false"
+  doAssert flagText(fkPlain, false, true) == "fkPlain false true"
+
 block converted_varargs:
   # The bindings keep each conversion routine, which runs at the call site.
   doAssert sumPositive(2, ExternalValue(amount: 3), 4) == 9
