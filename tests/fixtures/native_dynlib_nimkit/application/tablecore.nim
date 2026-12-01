@@ -11,6 +11,8 @@ type TableView* = ref object of Control
   xTableRole*: StyleRole = srTableView
   xItemRole*: StyleRole = srRowItem
   xRowCount*: int
+  xDuration*: float = defaultDuration()
+  xCeiling*: float = Inf
   xPresentedRowIdentifiers*: seq[string]
   xReusableCellViews: Table[string, seq[View]]
 

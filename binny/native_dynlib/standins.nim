@@ -446,6 +446,7 @@ proc generateStandIns*(
     var declarations, checks, loadChecks, hooks: seq[string]
     var enumCount = 0
     var defaults: DefaultRenderContext
+    defaults.reservedNames = api.moduleNames
     for index in members:
       let typ = api.types[index]
       if typ.kind == ntEnum:
@@ -472,12 +473,14 @@ proc generateStandIns*(
     content.add "## Stand-in for " & source.extractFilename &
       ". Consumers compile it instead of the producer module.\n\n"
     content.add "import std/macros\n"
+    content.add api.systemImport
     for module in sorted(toSeq(modules)):
       let name = nimIdentifier(module.importModuleName)
       content.add "import " & module &
         (if aliases[module] != name: " as " & aliases[module] else: "") & "\n"
     for index, module in defaults.imports:
-      content.add "import " & module & " as binnyDefaultImport" & $index & "\n"
+      content.add "from " & module & " as " &
+        defaults.reservedNames.moduleAlias("binnyDefaultImport" & $index) & " import nil\n"
     content.add "\nconst nativeLibrary"
     if libraryNameStrdefine:
       content.add " {.strdefine.}"

@@ -12,6 +12,14 @@ type
     atButton
     atHeader
 
+  FieldQualifier* = enum
+    bumpy
+    agents
+    viewbase
+    binny_StandInEnums
+    binny_DefaultImport0
+    binny_TypeImport0
+
   AccessibilityTraits* = set[AccessibilityTrait]
     ## A named set, as merenda's core/types.nim declares it.
 
@@ -23,6 +31,7 @@ type
     xIdentifier*: string
     xProps*: set[ViewProperty]
     xAccessibilityTraits*: AccessibilityTraits
+    xQualifier*: FieldQualifier = FieldQualifier.bumpy
     xFrame*: Rect
     xBackgroundColor*: Color
     xSubviews*: seq[View]

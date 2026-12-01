@@ -64,6 +64,9 @@
       "standIn": true
     }
   ],
+  "defaultImports": [
+    {"name": "defaultDuration", "source": "$pkg/stylevalues.nim", "module": "stylevalues"}
+  ],
   "opaqueTypes": [
     {
       "name": "Animation",

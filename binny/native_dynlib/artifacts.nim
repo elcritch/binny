@@ -14,6 +14,7 @@ type
 
   DefaultRenderContext* = object
     imports*: seq[string]
+    reservedNames*: HashSet[string]
     routines: seq[string]
     eligibleRoutines: Table[string, NativeProc]
 
@@ -256,19 +257,84 @@ func importModuleName*(module: string): string =
   ## The module name of an import path, including a quoted absolute path.
   module.strip(chars = {'"'}).rsplit('/', 1)[^1]
 
+proc declarationNames(api: NativeApi): HashSet[string] =
+  ## Reserve enum members and formals too: both can shadow module qualifiers.
+  ## normalize is deliberately conservative about Nim's first-letter casing.
+  proc addRecord(record: seq[NativeRecordPart], names: var HashSet[string]) =
+    for part in record:
+      case part.kind
+      of nrField:
+        names.incl part.field.name.normalize
+      of nrCase:
+        names.incl part.discriminant.name.normalize
+        for branch in part.branches:
+          addRecord(branch.record, names)
+  for typ in api.types:
+    result.incl typ.name.normalize
+    result.incl (typ.name & "_" & typ.nifSymbol.rsplit('.', 1)[^1]).normalize
+    for member in typ.enumValues:
+      result.incl member.name.normalize
+    for param in typ.procInfo.params:
+      result.incl param.name.normalize
+    addRecord(typ.record, result)
+  for routine in api.procs:
+    result.incl routine.name.normalize
+    for param in routine.params:
+      result.incl param.name.normalize
+  for hook in api.hooks:
+    for param in hook.procInfo.params:
+      result.incl param.name.normalize
+
+proc moduleAlias*(reserved: HashSet[string], preferred: string): string =
+  ## Keep producer names unchanged; only move the generator's qualifier.
+  result = preferred
+  while result.normalize in reserved:
+    result.add "Binny"
+  result = nimIdentifier(result)
+
+proc moduleNames*(api: NativeApi): HashSet[string] =
+  ## Also reserve natural import names so fallback aliases cannot capture them.
+  result = api.declarationNames
+  for typ in api.types:
+    if typ.importModule.len > 0:
+      result.incl typ.importModule.importModuleName.normalize
+
+proc moduleAlias*(api: NativeApi, preferred: string): string =
+  api.moduleNames.moduleAlias(preferred)
+
+proc systemImport*(api: NativeApi): string =
+  let alias = api.moduleAlias("system")
+  if alias != "system":
+    result = "from system as " & alias & " import nil\n"
+
 proc importAliases*(api: NativeApi): Table[string, string] =
+  let declared = api.declarationNames
+  let system_alias = api.moduleAlias("system")
+  let runtime_alias = api.moduleAlias("binnyRuntime")
   var modules: seq[string]
   var counts: Table[string, int]
+  var reserved = declared
+  reserved.incl system_alias.normalize
+  reserved.incl runtime_alias.normalize
+  # Reserve natural module names before allocating fallback aliases.
   for typ in api.types:
     if typ.importModule.len > 0 and typ.importModule notin modules:
       modules.add typ.importModule
-      counts.mgetOrPut(typ.importModule.importModuleName, 0).inc
+      counts.mgetOrPut(typ.importModule.importModuleName.normalize, 0).inc
+  for module in modules:
+    reserved.incl module.importModuleName.normalize
   for index, module in modules:
     let name = module.importModuleName
-    result[module] = if counts[name] > 1: "binnyImport" & $index else: nimIdentifier(name)
+    if counts[name.normalize] == 1 and name.normalize notin declared and
+        name notin [system_alias, runtime_alias]:
+      result[module] = nimIdentifier(name)
+    else:
+      result[module] = reserved.moduleAlias("binnyImport" & $index)
+    reserved.incl result[module].normalize
 
 proc typeNames*(api: NativeApi, qualifyImports = false): Table[string, string] =
   let aliases = importAliases(api)
+  let system_alias = api.moduleAlias("system")
   var counts: Table[string, int]
   for typ in api.types:
     if not typ.isBuiltinType: counts.mgetOrPut(typ.name, 0).inc
@@ -283,7 +349,8 @@ proc typeNames*(api: NativeApi, qualifyImports = false): Table[string, string] =
     elif not typ.isBuiltinType:
       let name =
         if typ.imported and (qualifyImports or counts[typ.name] > 1):
-          let moduleName = if typ.importModule.len > 0: aliases[typ.importModule] else: "system"
+          let moduleName = if typ.importModule.len > 0: aliases[typ.importModule]
+            else: system_alias
           moduleName & "." & nimIdentifier(typ.name)
         elif counts[typ.name] <= 1:
           nimIdentifier(typ.name)
@@ -582,6 +649,7 @@ func isStandaloneTypeDeclaration*(typ: NativeType): bool =
 
 proc generateTypes(api: NativeApi, names: Table[string, string],
     exportPrivateContractTypes: bool): string =
+  let system_alias = api.moduleAlias("system")
   let types = api.types.filterIt(it.isStandaloneTypeDeclaration)
   if types.len == 0:
     return
@@ -592,7 +660,8 @@ proc generateTypes(api: NativeApi, names: Table[string, string],
     withTypeContext(typeContext(typ, api)):
       let exportMark = if typ.privateContractType and not exportPrivateContractTypes: "" else: "*"
       if typ.opaqueRootRef:
-        result.add "  " & names[typ.nifSymbol] & exportMark & " = distinct system.RootRef\n"
+        result.add "  " & names[typ.nifSymbol] & exportMark &
+          " = distinct " & system_alias & ".RootRef\n"
         continue
       if typ.opaqueRef:
         result.add "  " & names[typ.nifSymbol] & exportMark & " = distinct pointer\n"
@@ -684,6 +753,7 @@ proc generateOpaqueRefHelpers*(
     api: NativeApi, names: Table[string, string], types: openArray[NativeType],
     library = "nativeLibrary"
 ): string =
+  let system_alias = api.moduleAlias("system")
   var sharedRoots: HashSet[string]
   for typ in api.types:
     if typ.sharedRootRef:
@@ -700,7 +770,7 @@ proc generateOpaqueRefHelpers*(
       names.getOrDefault(it.params[0].typeSymbol) == name
     )
     if not exportsIsNil:
-      let base = if typ.opaqueRootRef: "system.RootRef" else: "pointer"
+      let base = if typ.opaqueRootRef: system_alias & ".RootRef" else: "pointer"
       result.add "proc isNil*(value: " & name & "): bool {.inline.} = " & base & "(value).isNil\n"
     let exportsEquality = api.procs.anyIt(
       it.name == "==" and it.params.len == 2 and
@@ -710,7 +780,7 @@ proc generateOpaqueRefHelpers*(
     if not exportsEquality:
       result.add "proc `==`*(a, b: " & name & "): bool {.borrow.}\n"
     if typ.opaqueAncestors.anyIt(it in sharedRoots):
-      result.add "proc " & prefix & "IsInstance(value: system.RootRef): bool " &
+      result.add "proc " & prefix & "IsInstance(value: " & system_alias & ".RootRef): bool " &
         "{.importc, dynlib: " & library & ".}\n"
     if typ.opaqueAncestors.len > 0:
       # Type-level clients can look up inherited declarations in ancestor order.
@@ -719,15 +789,16 @@ proc generateOpaqueRefHelpers*(
     for index, ancestor in typ.opaqueAncestors:
       let base = names[ancestor]
       result.add "converter " & prefix & "Upcast" & $index & "*(value: " & name &
-        "): " & base & " {.inline.} = " & base & "(system.RootRef(value))\n"
+        "): " & base & " {.inline.} = " & base & "(" & system_alias & ".RootRef(value))\n"
       if ancestor in sharedRoots:
         result.add "proc `of`*(value: " & base & "; target: typedesc[" & name &
-          "]): bool {.inline.} = " & prefix & "IsInstance(system.RootRef(value))\n"
+          "]): bool {.inline.} = " & prefix & "IsInstance(" & system_alias & ".RootRef(value))\n"
         result.add "proc toOpaque*(value: " & base & "; target: typedesc[" & name &
           "]): " & name & " =\n"
-        result.add "  if not system.isNil(value) and not " & prefix & "IsInstance(system.RootRef(value)):\n"
+        result.add "  if not " & system_alias & ".isNil(value) and not " & prefix &
+          "IsInstance(" & system_alias & ".RootRef(value)):\n"
         result.add "    raise newException(ObjectConversionDefect, \"invalid opaque reference conversion\")\n"
-        result.add "  " & name & "(system.RootRef(value))\n"
+        result.add "  " & name & "(" & system_alias & ".RootRef(value))\n"
     result.add "\n"
 
 proc generateFieldChecks(
@@ -814,6 +885,7 @@ func hasLengthArgument(nimType: string): bool =
 proc params(
     procInfo: NativeProc, names: Table[string, string], includeDefaults = false,
     defaults: openArray[string] = [], nilParams: openArray[int] = [], typesOnly = false,
+    system_alias = "system",
 ): string =
   withTypeContext(routineContext(procInfo)):
     var parts: seq[string] = @[]
@@ -879,7 +951,7 @@ proc params(
         elif index < defaults.len and defaults[index].len > 0:
           if defaults[index] == "nil":
             # An opaque reference's nil converter may live in another header.
-            declaration.add " = system.default(" & typeName & ")"
+            declaration.add " = " & system_alias & ".default(" & typeName & ")"
           else:
             declaration.add " = " & defaults[index]
       parts.add declaration
@@ -964,6 +1036,8 @@ proc renderDefault*(
   case expr.kind
   of ndLiteral:
     result = expr.value
+  of ndSystem:
+    result = context.reservedNames.moduleAlias("system") & "." & nimIdentifier(expr.value)
   of ndCast, ndEnum:
     let name = knownTypeExpression(expr.typeSymbol, names)
     if name.len > 0:
@@ -979,7 +1053,8 @@ proc renderDefault*(
     if name.len > 0:
       result = name & "()"
   of ndImport:
-    result = context.imports.defaultAlias(expr.importModule, "binnyDefaultImport") &
+    result = context.reservedNames.moduleAlias(
+      context.imports.defaultAlias(expr.importModule, "binnyDefaultImport")) &
       "." & nimIdentifier(expr.value)
   of ndRoutine:
     if expr.value in context.eligibleRoutines:
@@ -1013,6 +1088,7 @@ proc generateBindingRuntime*(
     raise newException(NativeArtifactError, "native library loader name is empty")
   result.add "# Generated by nim_native_dynlib; do not edit.\n"
   result.add "# Generated modules import every module their declarations might name.\n{.warning[UnusedImport]: off.}\n\n"
+  result.add api.systemImport
   if api.types.anyIt(it.sharedRootRef):
     result.add "import std/compilesettings\n\n"
   let declarations = bindingImports(api)
@@ -1133,10 +1209,15 @@ proc binnySameTypeIdentity(x, y: ptr BinnyTypeInfo): bool =
     result.add generateOpaqueRefHelpers(api, names, api.types)
 
 proc generateRoutineDeclarations*(
-    api: NativeApi, names: Table[string, string], sharedApi = NativeApi()
+    api: NativeApi, names: Table[string, string], sharedApi = NativeApi(),
+    include_system_import = true,
 ): string =
   var context: DefaultRenderContext
-  let allRoutines = if sharedApi.procs.len > 0: sharedApi else: api
+  let allRoutines = if sharedApi.procs.len > 0 or sharedApi.types.len > 0: sharedApi else: api
+  context.reservedNames = allRoutines.moduleNames
+  let system_alias = allRoutines.moduleAlias("system")
+  if include_system_import:
+    result.add allRoutines.systemImport
   for routine in allRoutines.procs:
     if not routine.mayRaise and not routine.iteratorRoutine and not routine.borrowedRoutine and
         routine.returnTypeSymbol.len > 0:
@@ -1154,7 +1235,8 @@ proc generateRoutineDeclarations*(
         context.routines.setLen(dependencies)
       defaults[index].add rendered
   for index, path in context.imports:
-    result.add "\nfrom " & path & " as binnyDefaultImport" & $index & " import nil\n"
+    result.add "\nfrom " & path & " as " &
+      context.reservedNames.moduleAlias("binnyDefaultImport" & $index) & " import nil\n"
 
   for index, procInfo in api.procs:
     if procInfo.iteratorRoutine:
@@ -1191,7 +1273,8 @@ proc generateRoutineDeclarations*(
       result.add "\nproc binnyNativeProc" & $index & "(" & params(procInfo, names) & ")" & returnDecl
       result.add " {.importc: " & procInfo.cSymbol.escape & ".}\n"
     else:
-      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index])
+      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index],
+        system_alias = system_alias)
       result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" & formals & ")" & returnDecl
       result.add " {.importc: " & procInfo.cSymbol.escape
       if procInfo.discardable:
@@ -1209,7 +1292,8 @@ proc generateRoutineDeclarations*(
   for index, procInfo in api.procs:
     if procInfo.mayRaise and not procInfo.iteratorRoutine:
       let returnDecl = returnDeclaration(procInfo, names)
-      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index])
+      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index],
+        system_alias = system_alias)
       result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" & formals & ")" & returnDecl
       if procInfo.discardable:
         result.add " {.discardable.}"
@@ -1232,7 +1316,8 @@ proc generateRoutineDeclarations*(
       let state = iteratorLocalName(procInfo, "binnyIterator")
       let value = iteratorLocalName(procInfo, "binnyValue")
       var arguments = procInfo.params.mapIt(nimIdentifier(it.name)).join(", ")
-      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index])
+      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index],
+        system_alias = system_alias)
       result.add "\niterator " & nimIdentifier(procInfo.name) & "*(" & formals & ")" & return_decl
       if procInfo.closureEnv:
         result.add " {.closure.}"
@@ -1269,11 +1354,11 @@ proc generateRoutineDeclarations*(
       # Give each variant one required nil so omission still picks the regular binding.
       let name = nimIdentifier(routine.name)
       let formals = params(routine, names, includeDefaults = true, defaults = defaults[index],
-        nilParams = positions)
+        nilParams = positions, system_alias = system_alias)
       var arguments = routine.params.mapIt(nimIdentifier(it.name))
       for offset, position in positions:
         let typeName = nimType(routine.params[position].typeSymbol, names)
-        let defaultValue = "system.default(" & typeName & ")"
+        let defaultValue = system_alias & ".default(" & typeName & ")"
         if offset == 0:
           arguments[position] = defaultValue
         else:
@@ -1291,4 +1376,4 @@ proc generateNativeModule*(
 ): string =
   result = generateBindingRuntime(api, libraryOverride, libraryNameStrdefine)
   let names = typeNames(api, qualifyImports = api.types.anyIt(it.standIn))
-  result.add generateRoutineDeclarations(api, names)
+  result.add generateRoutineDeclarations(api, names, include_system_import = false)

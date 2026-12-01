@@ -46,6 +46,12 @@ proc importPath(path, fromFile: string): string =
   result = relativePath(path, fromFile.parentDir).replace('\\', '/')
   if not result.startsWith("."): result = "./" & result
 
+proc importAndExport(reserved: HashSet[string], path, fromFile: string): string =
+  let name = path.splitFile.name
+  let alias = reserved.moduleAlias(name)
+  "import " & importPath(path, fromFile) &
+    (if alias != name: " as " & alias else: "") & "\nexport " & alias & "\n"
+
 proc resolvedDirectory(path: string): string =
   if dirExists(path):
     result = expandFilename(path)
@@ -157,6 +163,8 @@ proc generateModuleHeaders*(
     routineTypes = typeNames(api, qualifyImports = true)
     interfaces = moduleInterfaces(nimcacheDir, sourceRoot, modules)
     imports = bindingImports(api)
+    reserved_names = api.moduleNames
+    runtime_alias = reserved_names.moduleAlias("binnyRuntime")
 
   result.add (runtime & ".nim", generateBindingRuntime(api,
     libraryNameStrdefine = libraryNameStrdefine, includeOpaqueRefHelpers = false,
@@ -167,11 +175,11 @@ proc generateModuleHeaders*(
       hiddenTypes.incl names[typ.nifSymbol]
       for member in typ.enumValues:
         hiddenTypes.incl nimIdentifier(member.name)
-  let runtimeExports = if hiddenTypes.len == 0: "export binnyRuntime\n"
-    else: "export binnyRuntime except " & sorted(toSeq(hiddenTypes)).join(", ") & "\n"
+  let runtimeExports = if hiddenTypes.len == 0: "export " & runtime_alias & "\n"
+    else: "export " & runtime_alias & " except " & sorted(toSeq(hiddenTypes)).join(", ") & "\n"
   var
     all = generatedHeader & "import " & importPath(runtime, output) &
-      " as binnyRuntime\n" & runtimeExports
+      " as " & runtime_alias & "\n" & runtimeExports
     headers: seq[BindingFile]
     groups: OrderedTable[seq[int], RoutineGroup]
     routineImports = newSeq[seq[string]](max(1, modules.len))
@@ -182,8 +190,9 @@ proc generateModuleHeaders*(
     let fileKey = file.toLowerAscii
     if fileKey == outputKey or fileKey.startsWith(partsPrefix):
       raise newException(NativeArtifactError, "binding module overlaps generated ABI: " & header.path)
-    var content = generatedHeader & "import " & importPath(runtime, file) & " as binnyRuntime\n"
-    content.add "export binnyRuntime.nativeLibrary\n"
+    var content = generatedHeader & "import " & importPath(runtime, file) &
+      " as " & runtime_alias & "\n"
+    content.add "export " & runtime_alias & ".nativeLibrary\n"
     var types: HashSet[tuple[name, runtimeName: string]]
     var importedTypes: HashSet[tuple[path, name: string]]
     for typ in api.types:
@@ -207,13 +216,13 @@ proc generateModuleHeaders*(
       nameCounts.inc item.name.normalize
     for (name, runtimeName) in sorted(toSeq(types)):
       if name != runtimeName and nameCounts[name.normalize] == 1:
-        content.add "type " & name & "* = binnyRuntime." & runtimeName & "\n"
+        content.add "type " & name & "* = " & runtime_alias & "." & runtimeName & "\n"
       else:
-        content.add "export binnyRuntime." & runtimeName & "\n"
+        content.add "export " & runtime_alias & "." & runtimeName & "\n"
     var importAliases: Table[string, string]
     for (path, name) in sorted(toSeq(importedTypes)):
       if path notin importAliases:
-        let alias = "binnyTypeImport" & $importAliases.len
+        let alias = reserved_names.moduleAlias("binnyTypeImport" & $importAliases.len)
         content.add "import " & path & " as " & alias & "\n"
         importAliases[path] = alias
       content.add "export " & importAliases[path] & "." & name & "\n"
@@ -240,23 +249,24 @@ proc generateModuleHeaders*(
     let groupApi = NativeApi(
       procs: groupMembers.routines, exceptionBridgeSymbol: api.exceptionBridgeSymbol
     )
-    var content = generatedHeader & "import ./runtime as binnyRuntime\n"
+    var content = generatedHeader & "import ./runtime as " & runtime_alias & "\n"
     for dependency in imports:
       content.add "from " & dependency & " import nil\n"
+    content.add api.systemImport
     content.add generateOpaqueRefHelpers(
-      api, routineTypes, groupMembers.opaqueRefs, "binnyRuntime.nativeLibrary"
+      api, routineTypes, groupMembers.opaqueRefs, runtime_alias & ".nativeLibrary"
     )
-    content.add generateRoutineDeclarations(groupApi, routineTypes, api)
+    content.add generateRoutineDeclarations(groupApi, routineTypes, api,
+      include_system_import = false)
     for routine in groupMembers.routines:
       routineShards.mgetOrPut(routine.nifSymbol, @[]).add name
       if routine.genericOrigin.len > 0 and
           name notin routineShards.mgetOrPut(routine.genericOrigin, @[]):
         routineShards[routine.genericOrigin].add name
     result.add (group & ".nim", content)
-    all.add "import " & importPath(group, output) & "\nexport " & name & "\n"
+    all.add reserved_names.importAndExport(group, output)
     for owner in owners:
-      headers[owner].content.add "import " & importPath(group, headers[owner].path) &
-        "\nexport " & name & "\n"
+      headers[owner].content.add reserved_names.importAndExport(group, headers[owner].path)
       routineImports[owner].add name
     if modules.len == 0:
       routineImports[0].add name
@@ -350,14 +360,13 @@ proc generateModuleHeaders*(
   for index, shard in shards:
     let name = "publicDeclarations" & $index
     let path = parts / name
-    result.add (path & ".nim", generatedHeader & "import ./runtime as binnyRuntime\n" &
+    result.add (path & ".nim", generatedHeader & "import ./runtime as " & runtime_alias & "\n" &
       shard.content)
     if shard.owners.len > 0:
-      all.add "import " & importPath(path, output) & "\nexport " & name & "\n"
+      all.add reserved_names.importAndExport(path, output)
       if modules.len > 0:
         for owner in shard.owners:
-          headers[owner].content.add "import " & importPath(path, headers[owner].path) &
-            "\nexport " & name & "\n"
+          headers[owner].content.add reserved_names.importAndExport(path, headers[owner].path)
 
   if modules.len > 0:
     for owner, declarations in nativeDeclarations(nimcacheDir, sourceRoot, sourcePath, modules):
@@ -366,7 +375,7 @@ proc generateModuleHeaders*(
         continue
       let name = "declarations" & $owner
       let shard = parts / name
-      var content = generatedHeader & "import ./runtime as binnyRuntime\n"
+      var content = generatedHeader & "import ./runtime as " & runtime_alias & "\n"
       for name in routineImports[owner]:
         content.add "import ./" & name & "\n"
       var projectedShards: HashSet[string]
@@ -386,8 +395,7 @@ proc generateModuleHeaders*(
         ).replace('\\', '/')
         content.add "\ninclude " & includePath.escape & "\n"
       result.add (shard & ".nim", content)
-      all.add "import " & importPath(shard, output) & "\nexport " & name & "\n"
-      headers[owner].content.add "import " & importPath(shard, headers[owner].path) &
-        "\nexport " & name & "\n"
+      all.add reserved_names.importAndExport(shard, output)
+      headers[owner].content.add reserved_names.importAndExport(shard, headers[owner].path)
   result.add headers
   result.add (output, all)

@@ -2,6 +2,7 @@
 ## `agents` dependency, never the producer's application modules.
 import bumpy
 import agents
+import stylevalues
 import nimkit_abi
 
 type
@@ -50,6 +51,8 @@ block table_defaults:
   doAssert table.xHighlightedIndex == -1
   doAssert table.xTableRole == srTableView and table.xItemRole == srRowItem
   doAssert table.xEnabled
+  doAssert table.xDuration == 0.5
+  doAssert table.xCeiling == Inf
   doAssert highlightsRows(table) and tableRoleName(table) == "srTableView"
   doAssert isTable(table) and not isButton(table)
   table.enqueueReusable("cell", newView(rect(0, 0, 10, 10)))
@@ -106,5 +109,20 @@ block animations:
   # the library; routines that instantiate it are exported.
   doAssert zeroAlpha() == 0
   static: doAssert not declared(zeroOf)
+
+block qualifier_collisions:
+  let animation = newPauseAnimation()
+  doAssert modifierKey(animation) == ModifierKey.system
+  doAssert modifierKey(animation, ModifierKey.system_Binny) == ModifierKey.system_Binny
+  doAssert modifierKey(animation, ModifierKey.binny_Runtime) == ModifierKey.binny_Runtime
+  doAssert chroma(ModifierKey.system) == ModifierKey.system
+  doAssert missingAnimation()
+  doAssert missingAnimation(nil)
+  doAssert not missingAnimation(animation)
+  doAssert defaultSentinels()
+  let view = newView(rect(0, 0, 1, 1))
+  doAssert view.xQualifier == FieldQualifier.bumpy
+  view.xQualifier = FieldQualifier.agents
+  doAssert view.xQualifier == FieldQualifier.agents
 
 echo "nimkit consumer OK"

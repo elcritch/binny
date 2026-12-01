@@ -111,7 +111,8 @@ type
     opaqueSize*, opaqueAlignment*: int64
 
   NativeDefaultKind* = enum
-    ndLiteral, ndCast, ndEnum, ndSet, ndImport, ndRoutine, ndCall, ndConstruct, ndList
+    ndLiteral, ndCast, ndEnum, ndSet, ndImport, ndRoutine, ndCall, ndConstruct, ndList,
+    ndSystem
 
   NativeDefault* = ref object
     ## A resolved expression that can be reconstructed in a generated client.

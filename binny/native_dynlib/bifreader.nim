@@ -1303,6 +1303,7 @@ proc readDefaultExpr(
     if not parts.hasMore or typeSymbol.len == 0:
       return
     var literal: string
+    var literal_kind = ndLiteral
     case parts.kind
     of IntLit:
       if typeOrdinal(typeSymbol) == ord(tyBool):
@@ -1319,15 +1320,17 @@ proc readDefaultExpr(
       literal = $ord(parts.charLit)
     of FloatLit:
       literal = case classify(parts.floatVal)
-        of fcNan: "system.NaN"
-        of fcInf: "system.Inf"
-        of fcNegInf: "system.NegInf"
+        of fcNan: "NaN"
+        of fcInf: "Inf"
+        of fcNegInf: "NegInf"
         else: $parts.floatVal
+      if classify(parts.floatVal) in {fcNan, fcInf, fcNegInf}:
+        literal_kind = ndSystem
     else:
       discard
     if literal.len > 0:
       result = NativeDefault(kind: ndCast, typeSymbol: typeSymbol,
-        children: @[NativeDefault(kind: ndLiteral, value: literal)])
+        children: @[NativeDefault(kind: literal_kind, value: literal)])
   of "bracket", "curly":
     let kind = if value.tagIs("bracket"): ndList else: ndSet
     result = NativeDefault(kind: kind)
@@ -1383,7 +1386,10 @@ proc readDefaultExpr(
           "uint32", "uint64", "float", "float32", "float64", "char", "bool"
         ]:
           return NativeDefault(
-            kind: ndLiteral, value: "system." & name & "(system." & typeName & ")"
+            kind: ndCall, children: @[
+              NativeDefault(kind: ndSystem, value: name),
+              NativeDefault(kind: ndSystem, value: typeName),
+            ]
           )
     let callee =
       if symbol in context.imports:

@@ -4,3 +4,5 @@ type StyleRole* = enum
   srButton
   srTableView
   srRowItem
+
+proc defaultDuration*(): float = 0.5
