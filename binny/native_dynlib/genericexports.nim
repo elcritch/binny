@@ -287,36 +287,39 @@ proc returnTypeNominals*(evidence: GenericEvidence, declaration: Cursor): seq[st
     else:
       return
 
-proc privateSignatureType*(evidence: GenericEvidence, declaration: Cursor): string =
-  ## Finds a private nominal type callers would need to spell in a signature.
-  ## Public declarations hide their storage; generic instances expose arguments,
-  ## not the fields of the realized body.
-  var visited: HashSet[string]
-  proc inspect(symbol: string): string =
-    if symbol in visited or symbol notin evidence.types:
+proc privateNominal(evidence: GenericEvidence, symbol: string,
+    visited: var HashSet[string]): string =
+  # Pass the evidence explicitly so a closure does not copy the full index.
+  if symbol in visited or symbol notin evidence.types:
+    return
+  visited.incl symbol
+  let typ = evidence.types[symbol]
+  if typ.kind notin {tyGenericInst, tyGenericInvocation} and
+      typ.nominal.len > 0:
+    if typ.nominal in evidence.publicTypes:
       return
-    visited.incl symbol
-    let typ = evidence.types[symbol]
-    if typ.kind notin {tyGenericInst, tyGenericInvocation} and
-        typ.nominal.len > 0:
-      if typ.nominal in evidence.publicTypes:
-        return
-      if typ.nominal in evidence.declarations and
-          not evidence.declarations[typ.nominal].findChildTag("type0").cursorIsNil:
-        return typ.nominal
-    let limit = typ.sons.len - ord(typ.kind == tyGenericInst)
-    for index in 0 ..< limit:
-      result = inspect(typ.sons[index])
+    if typ.nominal in evidence.declarations and
+        not evidence.declarations[typ.nominal].findChildTag("type0").cursorIsNil:
+      return typ.nominal
+  let limit = typ.sons.len - ord(typ.kind == tyGenericInst)
+  for index in 0 ..< limit:
+    result = evidence.privateNominal(typ.sons[index], visited)
+    if result.len > 0:
+      return
+  # Proc descriptors can omit their sons and keep only formal AST slots.
+  if typ.kind == tyProc:
+    for parameter in evidence.formalSignatureTypes(typ.formals):
+      result = evidence.privateNominal(parameter, visited)
       if result.len > 0:
         return
-    # Proc descriptors can omit their sons and keep only formal AST slots.
-    if typ.kind == tyProc:
-      for parameter in evidence.formalSignatureTypes(typ.formals):
-        result = inspect(parameter)
-        if result.len > 0:
-          return
+
+proc privateSignatureType*(evidence: GenericEvidence, declaration: Cursor): string =
+  ## Finds a private nominal type callers would need to spell in a signature.
+  ## Public declarations hide their storage. Generic instances expose their
+  ## arguments and hide the fields of the realized body.
+  var visited: HashSet[string]
   for symbol in evidence.signatureTypes(declaration):
-    result = inspect(symbol)
+    result = evidence.privateNominal(symbol, visited)
     if result.len > 0:
       return
 
