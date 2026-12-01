@@ -2,6 +2,7 @@
 ## `agents` dependency, never the producer's application modules.
 import bumpy
 import agents
+import stylevalues
 import nimkit_abi
 
 type
@@ -50,6 +51,8 @@ block table_defaults:
   doAssert table.xHighlightedIndex == -1
   doAssert table.xTableRole == srTableView and table.xItemRole == srRowItem
   doAssert table.xEnabled
+  doAssert table.xDuration == 0.5
+  doAssert table.xCeiling == Inf
   doAssert highlightsRows(table) and tableRoleName(table) == "srTableView"
   doAssert isTable(table) and not isButton(table)
   table.enqueueReusable("cell", newView(rect(0, 0, 10, 10)))
@@ -85,6 +88,25 @@ block named_set_field:
   view.xAccessibilityTraits.incl atHeader
   doAssert atHeader in view.xAccessibilityTraits
 
+block consumer_value_module:
+  # Both imports refer to the same enum, object and named set declarations.
+  let role: StyleRole = styleRole()
+  let value = StyleInsets(amount: 4, role: role)
+  doAssert styleAmount(value) == 4
+  doAssert styleAmount() == DefaultInset
+  doAssert role == srButton
+  doAssert hasViewRole() and hasViewRole(StyleRoles({srView, srButton}))
+  doAssert styleValue(StyleValue[int](value: 12)) == 12
+  doAssert constantInset() == DefaultInset
+  doAssert paginate() == 7
+  doAssert paginate(initTextOptions(9)) == 9
+  let view = newView(rect(0, 0, 1, 1))
+  view.xStyle = value
+  doAssert view.xStyle.amount == 4
+  doAssert view.xStyleRoles == {srView}
+  static: doAssert not compiles(unsupportedStyleDefault())
+  doAssert unsupportedStyleDefault(6) == 6
+
 block animations:
   # PauseAnimation is an inferred opaque subclass of the opaque Animation.
   let pause = newPauseAnimation(1.0)
@@ -107,4 +129,23 @@ block animations:
   doAssert zeroAlpha() == 0
   static: doAssert not declared(zeroOf)
 
+block qualifier_collisions:
+  let animation = newPauseAnimation()
+  doAssert modifierKey(animation) == ModifierKey.system
+  doAssert modifierKey(animation, ModifierKey.system_Binny) == ModifierKey.system_Binny
+  doAssert modifierKey(animation, ModifierKey.binny_Runtime) == ModifierKey.binny_Runtime
+  doAssert chroma(ModifierKey.system) == ModifierKey.system
+  doAssert missingAnimation()
+  doAssert missingAnimation(nil)
+  doAssert not missingAnimation(animation)
+  doAssert defaultSentinels()
+  let view = newView(rect(0, 0, 1, 1))
+  doAssert view.xQualifier == FieldQualifier.bumpy
+  view.xQualifier = FieldQualifier.agents
+  doAssert view.xQualifier == FieldQualifier.agents
+
 echo "nimkit consumer OK"
+
+block bool_defaults_after_enum:
+  doAssert roleFlags() == "srButton true false"
+  doAssert roleFlags(srButton, false, true) == "srButton false true"

@@ -41,6 +41,26 @@ type
   Button* = ref object of Control
     lease: Lease
 
+  PrivateWidget = ref object of Widget
+
+method captionLength*(widget: Widget): int {.base, raises: [].} =
+  widget.caption.len
+
+method captionLength*(widget: PrivateWidget): int {.raises: [].} =
+  widget.caption.len + 10
+
+proc privateWidget*(): PrivateWidget =
+  PrivateWidget(caption: "private")
+
+proc privateWidgets*(): seq[PrivateWidget] =
+  @[privateWidget()]
+
+proc inspectPrivateWidget*(callback: proc(widget: PrivateWidget) {.nimcall.}) =
+  callback(privateWidget())
+
+proc newInternalWidget*(): Widget =
+  privateWidget()
+
 proc `=destroy`(state: var DrawingState) =
   if state.active:
     reset(state.session)

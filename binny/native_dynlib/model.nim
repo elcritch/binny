@@ -67,6 +67,9 @@ type
     baseTypeSymbol*: string
     indexTypeSymbol*: string
     elementTypeSymbol*: string
+    anonymousObjectPointer*: bool ## Named pointer with an opaque anonymous object payload.
+    ## Routine applied to each argument of ``varargs[T, conversion]``.
+    varargsConverter*: string
     arrayLength*: int64
     rangeLow*, rangeHigh*: string ## Resolved literals in the range's base type.
     size*: int64
@@ -108,7 +111,8 @@ type
     opaqueSize*, opaqueAlignment*: int64
 
   NativeDefaultKind* = enum
-    ndLiteral, ndCast, ndEnum, ndSet, ndImport, ndRoutine, ndCall, ndConstruct, ndList
+    ndLiteral, ndCast, ndEnum, ndSet, ndImport, ndRoutine, ndCall, ndConstruct, ndList,
+    ndSystem
 
   NativeDefault* = ref object
     ## A resolved expression that can be reconstructed in a generated client.
@@ -131,6 +135,7 @@ type
     defaultExpr*: NativeDefault
 
   NativeProc* = object
+    declaringSource*: string ## Producer source used in rendering diagnostics.
     genericOrigin*: string
     name*: string
     nifSymbol*: string
@@ -142,6 +147,7 @@ type
     callConv*: string
     closureEnv*: bool
     iteratorRoutine*: bool
+    borrowedRoutine*: bool ## Local borrowing declaration, without a dylib symbol.
     varargs*: bool
     discardable*: bool
     mayRaise*: bool

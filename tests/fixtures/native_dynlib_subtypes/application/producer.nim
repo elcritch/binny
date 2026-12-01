@@ -38,12 +38,26 @@ proc roundtripChild*(x: ProducerChild): ProducerChild =
 type Hidden* = ref object of Base
   hidden: Token
 
+type PrivateContentView = ref object of Base
+
+method number*(x: PrivateContentView): int {.raises: [].} =
+  81
+
+proc contentView*(): PrivateContentView =
+  PrivateContentView()
+
+proc makeContentView*(): Base =
+  contentView()
+
 proc makeHidden*(baseCounter, childCounter: ptr int): Hidden =
   Hidden(
     name: "hidden",
     token: Token(counter: baseCounter),
     hidden: Token(counter: childCounter),
   )
+
+proc roundtripHidden*(value: Hidden): Hidden =
+  value
 
 proc callNumber*(x: Base): int {.raises: [].} =
   number(x)

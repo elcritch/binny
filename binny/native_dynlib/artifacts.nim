@@ -14,10 +14,72 @@ type
 
   DefaultRenderContext* = object
     imports*: seq[string]
+    reservedNames*: HashSet[string]
     routines: seq[string]
     eligibleRoutines: Table[string, NativeProc]
 
   RoutineSignature = tuple[name, types: string]
+
+template withTypeContext(context: string, body: untyped) =
+  try:
+    body
+  except NativeArtifactError as error:
+    error.msg.add "\nRequired by " & context & "."
+    raise
+
+func routineContext(proc_info: NativeProc): string =
+  "routine " & proc_info.name & " (" &
+    (if proc_info.declaringSource.len > 0: proc_info.declaringSource else: proc_info.nifSymbol) & ")"
+
+func typeContext(typ: NativeType): string =
+  "type " & typ.name & " (" &
+    (if typ.declaringSource.len > 0: typ.declaringSource else: typ.nifSymbol) & ")"
+
+proc recordTypeUses(record: seq[NativeRecordPart]): seq[tuple[symbol, context: string]] =
+  for part in record:
+    case part.kind
+    of nrField:
+      result.add (part.field.typeSymbol, "field " & part.field.name)
+    of nrCase:
+      result.add (part.discriminant.typeSymbol, "field " & part.discriminant.name)
+      for branch in part.branches:
+        result.add recordTypeUses(branch.record)
+
+proc typeContext(typ: NativeType, api: NativeApi): string =
+  # Trace references backwards only on failure, so an internal dependency
+  # also reports the public signature that made it necessary.
+  result = typeContext(typ)
+  var pending = @[(typ: typ, path: result)]
+  var visited: HashSet[string]
+  var position = 0
+  while position < pending.len:
+    let current = pending[position]
+    inc position
+    if current.typ.nifSymbol in visited:
+      continue
+    visited.incl current.typ.nifSymbol
+    let symbols = (@[current.typ.nifSymbol, current.typ.typeId] &
+      current.typ.equivalentTypeSymbols).filterIt(it.len > 0)
+    for routine in api.procs:
+      if routine.returnTypeSymbol in symbols:
+        return current.path & " <- return type of " & routineContext(routine)
+      for param in routine.params:
+        if param.typeSymbol in symbols:
+          return current.path & " <- parameter " & param.name & " of " & routineContext(routine)
+    for owner in api.types:
+      var uses = recordTypeUses(owner.record)
+      uses.add (owner.elementTypeSymbol, "element")
+      uses.add (owner.baseTypeSymbol, "base")
+      uses.add (owner.indexTypeSymbol, "index")
+      uses.add (owner.procInfo.returnTypeSymbol, "return type")
+      for argument in owner.genericArguments:
+        uses.add (argument, "generic argument")
+      for param in owner.procInfo.params:
+        uses.add (param.typeSymbol, "parameter " & param.name)
+      for use in uses:
+        if use.symbol.len > 0 and use.symbol in symbols:
+          pending.add (owner, current.path & " <- " & use.context & " of " & typeContext(owner))
+          break
 
 func isNimKeyword(value: string): bool =
   let normalized = value.replace("_", "").toLowerAscii
@@ -47,6 +109,13 @@ func nimIdentifier*(value: string): string =
     value
   else:
     "`" & value.replace("`", "") & "`"
+
+func enumValueExpression*(typeName, value: string): string =
+  ## Qualifies an enum member; `bool`'s members are the plain literals.
+  if typeName == "bool" or typeName.endsWith(".bool"):
+    value
+  else:
+    typeName & "." & nimIdentifier(value)
 
 func builtinTypeId*(symbol: string): string =
   if not symbol.startsWith("`t"):
@@ -195,19 +264,84 @@ func importModuleName*(module: string): string =
   ## The module name of an import path, including a quoted absolute path.
   module.strip(chars = {'"'}).rsplit('/', 1)[^1]
 
+proc declarationNames(api: NativeApi): HashSet[string] =
+  ## Reserve enum members and formals too: both can shadow module qualifiers.
+  ## normalize is deliberately conservative about Nim's first-letter casing.
+  proc addRecord(record: seq[NativeRecordPart], names: var HashSet[string]) =
+    for part in record:
+      case part.kind
+      of nrField:
+        names.incl part.field.name.normalize
+      of nrCase:
+        names.incl part.discriminant.name.normalize
+        for branch in part.branches:
+          addRecord(branch.record, names)
+  for typ in api.types:
+    result.incl typ.name.normalize
+    result.incl (typ.name & "_" & typ.nifSymbol.rsplit('.', 1)[^1]).normalize
+    for member in typ.enumValues:
+      result.incl member.name.normalize
+    for param in typ.procInfo.params:
+      result.incl param.name.normalize
+    addRecord(typ.record, result)
+  for routine in api.procs:
+    result.incl routine.name.normalize
+    for param in routine.params:
+      result.incl param.name.normalize
+  for hook in api.hooks:
+    for param in hook.procInfo.params:
+      result.incl param.name.normalize
+
+proc moduleAlias*(reserved: HashSet[string], preferred: string): string =
+  ## Keep producer names unchanged; only move the generator's qualifier.
+  result = preferred
+  while result.normalize in reserved:
+    result.add "Binny"
+  result = nimIdentifier(result)
+
+proc moduleNames*(api: NativeApi): HashSet[string] =
+  ## Also reserve natural import names so fallback aliases cannot capture them.
+  result = api.declarationNames
+  for typ in api.types:
+    if typ.importModule.len > 0:
+      result.incl typ.importModule.importModuleName.normalize
+
+proc moduleAlias*(api: NativeApi, preferred: string): string =
+  api.moduleNames.moduleAlias(preferred)
+
+proc systemImport*(api: NativeApi): string =
+  let alias = api.moduleAlias("system")
+  if alias != "system":
+    result = "from system as " & alias & " import nil\n"
+
 proc importAliases*(api: NativeApi): Table[string, string] =
+  let declared = api.declarationNames
+  let system_alias = api.moduleAlias("system")
+  let runtime_alias = api.moduleAlias("binnyRuntime")
   var modules: seq[string]
   var counts: Table[string, int]
+  var reserved = declared
+  reserved.incl system_alias.normalize
+  reserved.incl runtime_alias.normalize
+  # Reserve natural module names before allocating fallback aliases.
   for typ in api.types:
     if typ.importModule.len > 0 and typ.importModule notin modules:
       modules.add typ.importModule
-      counts.mgetOrPut(typ.importModule.importModuleName, 0).inc
+      counts.mgetOrPut(typ.importModule.importModuleName.normalize, 0).inc
+  for module in modules:
+    reserved.incl module.importModuleName.normalize
   for index, module in modules:
     let name = module.importModuleName
-    result[module] = if counts[name] > 1: "binnyImport" & $index else: nimIdentifier(name)
+    if counts[name.normalize] == 1 and name.normalize notin declared and
+        name notin [system_alias, runtime_alias]:
+      result[module] = nimIdentifier(name)
+    else:
+      result[module] = reserved.moduleAlias("binnyImport" & $index)
+    reserved.incl result[module].normalize
 
 proc typeNames*(api: NativeApi, qualifyImports = false): Table[string, string] =
   let aliases = importAliases(api)
+  let system_alias = api.moduleAlias("system")
   var counts: Table[string, int]
   for typ in api.types:
     if not typ.isBuiltinType: counts.mgetOrPut(typ.name, 0).inc
@@ -222,7 +356,8 @@ proc typeNames*(api: NativeApi, qualifyImports = false): Table[string, string] =
     elif not typ.isBuiltinType:
       let name =
         if typ.imported and (qualifyImports or counts[typ.name] > 1):
-          let moduleName = if typ.importModule.len > 0: aliases[typ.importModule] else: "system"
+          let moduleName = if typ.importModule.len > 0: aliases[typ.importModule]
+            else: system_alias
           moduleName & "." & nimIdentifier(typ.name)
         elif counts[typ.name] <= 1:
           nimIdentifier(typ.name)
@@ -275,7 +410,10 @@ proc typeNames*(api: NativeApi, qualifyImports = false): Table[string, string] =
         of ntOpenArray:
           rendered = "openArray[" & element & "]"
         of ntVarargs:
-          rendered = "varargs[" & element & "]"
+          rendered = "varargs[" & element
+          if typ.varargsConverter.len > 0:
+            rendered.add ", " & nimIdentifier(typ.varargsConverter)
+          rendered.add "]"
         of ntPointer:
           rendered = "ptr " & element
         of ntRef:
@@ -283,7 +421,8 @@ proc typeNames*(api: NativeApi, qualifyImports = false): Table[string, string] =
         of ntUncheckedArray:
           rendered = "UncheckedArray[" & element & "]"
         of ntRange:
-          rendered = rangeExpression(typ, element)
+          withTypeContext(typeContext(typ, api)):
+            rendered = rangeExpression(typ, element)
         of ntArray:
           let index = arrayIndexExpression(api, typ, result)
           if index.len > 0:
@@ -468,13 +607,14 @@ proc renderMangledType(typ: MangledType, names: Table[string, string]): string =
 proc generateField(
     field: NativeField, names: Table[string, string], indent: string
 ): string =
-  result.add indent & nimIdentifier(field.name)
-  if field.exported:
-    result.add "*"
-  result.add ": " & (
-    if field.storageType.len > 0: field.storageType
-    else: nimType(field.typeSymbol, names)
-  ) & "\n"
+  withTypeContext("field " & field.name):
+    result.add indent & nimIdentifier(field.name)
+    if field.exported:
+      result.add "*"
+    result.add ": " & (
+      if field.storageType.len > 0: field.storageType
+      else: nimType(field.typeSymbol, names)
+    ) & "\n"
 
 proc generateRecord(
     record: seq[NativeRecordPart], names: Table[string, string], indent: string
@@ -516,6 +656,7 @@ func isStandaloneTypeDeclaration*(typ: NativeType): bool =
 
 proc generateTypes(api: NativeApi, names: Table[string, string],
     exportPrivateContractTypes: bool): string =
+  let system_alias = api.moduleAlias("system")
   let types = api.types.filterIt(it.isStandaloneTypeDeclaration)
   if types.len == 0:
     return
@@ -523,97 +664,103 @@ proc generateTypes(api: NativeApi, names: Table[string, string],
   # Case discriminants and their selectors need complete enum declarations,
   # even though other fields can refer forward within the same type section.
   for typ in types.filterIt(it.kind == ntEnum) & types.filterIt(it.kind != ntEnum):
-    let exportMark = if typ.privateContractType and not exportPrivateContractTypes: "" else: "*"
-    if typ.opaqueRootRef:
-      result.add "  " & names[typ.nifSymbol] & exportMark & " = distinct system.RootRef\n"
-      continue
-    if typ.opaqueRef:
-      result.add "  " & names[typ.nifSymbol] & exportMark & " = distinct pointer\n"
-      continue
-    result.add "  " & names[typ.nifSymbol] & exportMark
-    var pragmas: seq[string] = @[]
-    if typ.inheritable:
-      pragmas.add "inheritable"
-    if typ.packed:
-      pragmas.add "packed"
-    if typ.union:
-      pragmas.add "union"
-    if typ.kind == ntEnum and typ.size in [1'i64, 2, 4, 8]:
-      pragmas.add "size: " & $typ.size
-    if pragmas.len > 0:
-      result.add " {." & pragmas.join(", ") & ".}"
-    result.add " = "
-    case typ.kind
-    of ntObject:
-      result.add "object"
-    of ntRefObject:
-      result.add "ref object"
-    of ntAlias:
-      result.add nimType(typ.elementTypeSymbol, names) & "\n\n"
-      continue
-    of ntDistinct:
-      result.add "distinct " & nimType(typ.elementTypeSymbol, names) & "\n\n"
-      continue
-    of ntPointer:
-      result.add "ptr " & nimType(typ.elementTypeSymbol, names) & "\n\n"
-      continue
-    of ntRef:
-      result.add "ref " & nimType(typ.elementTypeSymbol, names) & "\n\n"
-      continue
-    of ntUncheckedArray:
-      result.add "UncheckedArray[" & nimType(typ.elementTypeSymbol, names) & "]\n\n"
-      continue
-    of ntArray:
-      let index = arrayIndexExpression(api, typ, names)
-      if index.len == 0:
+    withTypeContext(typeContext(typ, api)):
+      let exportMark = if typ.privateContractType and not exportPrivateContractTypes: "" else: "*"
+      if typ.opaqueRootRef:
+        result.add "  " & names[typ.nifSymbol] & exportMark &
+          " = distinct " & system_alias & ".RootRef\n"
+        continue
+      if typ.opaqueRef:
+        result.add "  " & names[typ.nifSymbol] & exportMark & " = distinct pointer\n"
+        continue
+      result.add "  " & names[typ.nifSymbol] & exportMark
+      var pragmas: seq[string] = @[]
+      if typ.inheritable:
+        pragmas.add "inheritable"
+      if typ.packed:
+        pragmas.add "packed"
+      if typ.union:
+        pragmas.add "union"
+      if typ.kind == ntEnum and typ.size in [1'i64, 2, 4, 8]:
+        pragmas.add "size: " & $typ.size
+      if pragmas.len > 0:
+        result.add " {." & pragmas.join(", ") & ".}"
+      result.add " = "
+      case typ.kind
+      of ntObject:
+        result.add "object"
+      of ntRefObject:
+        result.add "ref object"
+      of ntAlias:
+        result.add nimType(typ.elementTypeSymbol, names) & "\n\n"
+        continue
+      of ntDistinct:
+        result.add "distinct " & nimType(typ.elementTypeSymbol, names) & "\n\n"
+        continue
+      of ntPointer:
+        if typ.anonymousObjectPointer:
+          result.add "ptr object\n\n"
+        else:
+          result.add "ptr " & nimType(typ.elementTypeSymbol, names) & "\n\n"
+        continue
+      of ntRef:
+        result.add "ref " & nimType(typ.elementTypeSymbol, names) & "\n\n"
+        continue
+      of ntUncheckedArray:
+        result.add "UncheckedArray[" & nimType(typ.elementTypeSymbol, names) & "]\n\n"
+        continue
+      of ntArray:
+        let index = arrayIndexExpression(api, typ, names)
+        if index.len == 0:
+          raise newException(
+            NativeArtifactError, "unsupported native ABI array layout: " & typ.nifSymbol
+          )
+        result.add "array[" & index & ", " & nimType(typ.elementTypeSymbol, names) &
+          "]\n\n"
+        continue
+      of ntSequence:
+        result.add "seq[" & nimType(typ.elementTypeSymbol, names) & "]\n\n"
+        continue
+      of ntSet:
+        result.add "set[" & nimType(typ.elementTypeSymbol, names) & "]\n\n"
+        continue
+      of ntTuple:
+        result.add "tuple\n"
+        result.add generateTuple(typ.record, names)
+        result.add "\n"
+        continue
+      of ntOpenArray, ntVarargs:
         raise newException(
-          NativeArtifactError, "unsupported native ABI array layout: " & typ.nifSymbol
+          NativeArtifactError, "open arrays and varargs are not standalone type declarations"
         )
-      result.add "array[" & index & ", " & nimType(typ.elementTypeSymbol, names) &
-        "]\n\n"
-      continue
-    of ntSequence:
-      result.add "seq[" & nimType(typ.elementTypeSymbol, names) & "]\n\n"
-      continue
-    of ntSet:
-      result.add "set[" & nimType(typ.elementTypeSymbol, names) & "]\n\n"
-      continue
-    of ntTuple:
-      result.add "tuple\n"
-      result.add generateTuple(typ.record, names)
+      of ntProc:
+        raise newException(
+          NativeArtifactError, "proc types are not standalone type declarations"
+        )
+      of ntRange:
+        result.add rangeExpression(typ, nimType(typ.elementTypeSymbol, names)) & "\n\n"
+        continue
+      of ntImportedGeneric:
+        raise newException(
+          NativeArtifactError, "imported generic native ABI types are not declarations"
+        )
+      of ntEnum:
+        result.add "enum\n"
+        for value in typ.enumValues:
+          result.add "    " & nimIdentifier(value.name) & " = " & value.enumValueExpression & "\n"
+        result.add "\n"
+        continue
+      if typ.baseTypeSymbol.len > 0:
+        result.add " of " & nimType(typ.baseTypeSymbol, names)
       result.add "\n"
-      continue
-    of ntOpenArray, ntVarargs:
-      raise newException(
-        NativeArtifactError, "open arrays and varargs are not standalone type declarations"
-      )
-    of ntProc:
-      raise newException(
-        NativeArtifactError, "proc types are not standalone type declarations"
-      )
-    of ntRange:
-      result.add rangeExpression(typ, nimType(typ.elementTypeSymbol, names)) & "\n\n"
-      continue
-    of ntImportedGeneric:
-      raise newException(
-        NativeArtifactError, "imported generic native ABI types are not declarations"
-      )
-    of ntEnum:
-      result.add "enum\n"
-      for value in typ.enumValues:
-        result.add "    " & nimIdentifier(value.name) & " = " & value.enumValueExpression & "\n"
+      result.add generateRecord(typ.record, names, "    ")
       result.add "\n"
-      continue
-    if typ.baseTypeSymbol.len > 0:
-      result.add " of " & nimType(typ.baseTypeSymbol, names)
-    result.add "\n"
-    result.add generateRecord(typ.record, names, "    ")
-    result.add "\n"
 
 proc generateOpaqueRefHelpers*(
     api: NativeApi, names: Table[string, string], types: openArray[NativeType],
     library = "nativeLibrary"
 ): string =
+  let system_alias = api.moduleAlias("system")
   var sharedRoots: HashSet[string]
   for typ in api.types:
     if typ.sharedRootRef:
@@ -630,7 +777,7 @@ proc generateOpaqueRefHelpers*(
       names.getOrDefault(it.params[0].typeSymbol) == name
     )
     if not exportsIsNil:
-      let base = if typ.opaqueRootRef: "system.RootRef" else: "pointer"
+      let base = if typ.opaqueRootRef: system_alias & ".RootRef" else: "pointer"
       result.add "proc isNil*(value: " & name & "): bool {.inline.} = " & base & "(value).isNil\n"
     let exportsEquality = api.procs.anyIt(
       it.name == "==" and it.params.len == 2 and
@@ -640,7 +787,7 @@ proc generateOpaqueRefHelpers*(
     if not exportsEquality:
       result.add "proc `==`*(a, b: " & name & "): bool {.borrow.}\n"
     if typ.opaqueAncestors.anyIt(it in sharedRoots):
-      result.add "proc " & prefix & "IsInstance(value: system.RootRef): bool " &
+      result.add "proc " & prefix & "IsInstance(value: " & system_alias & ".RootRef): bool " &
         "{.importc, dynlib: " & library & ".}\n"
     if typ.opaqueAncestors.len > 0:
       # Type-level clients can look up inherited declarations in ancestor order.
@@ -649,15 +796,16 @@ proc generateOpaqueRefHelpers*(
     for index, ancestor in typ.opaqueAncestors:
       let base = names[ancestor]
       result.add "converter " & prefix & "Upcast" & $index & "*(value: " & name &
-        "): " & base & " {.inline.} = " & base & "(system.RootRef(value))\n"
+        "): " & base & " {.inline.} = " & base & "(" & system_alias & ".RootRef(value))\n"
       if ancestor in sharedRoots:
         result.add "proc `of`*(value: " & base & "; target: typedesc[" & name &
-          "]): bool {.inline.} = " & prefix & "IsInstance(system.RootRef(value))\n"
+          "]): bool {.inline.} = " & prefix & "IsInstance(" & system_alias & ".RootRef(value))\n"
         result.add "proc toOpaque*(value: " & base & "; target: typedesc[" & name &
           "]): " & name & " =\n"
-        result.add "  if not system.isNil(value) and not " & prefix & "IsInstance(system.RootRef(value)):\n"
+        result.add "  if not " & system_alias & ".isNil(value) and not " & prefix &
+          "IsInstance(" & system_alias & ".RootRef(value)):\n"
         result.add "    raise newException(ObjectConversionDefect, \"invalid opaque reference conversion\")\n"
-        result.add "  " & name & "(system.RootRef(value))\n"
+        result.add "  " & name & "(" & system_alias & ".RootRef(value))\n"
     result.add "\n"
 
 proc generateFieldChecks(
@@ -715,23 +863,24 @@ static:
     # corresponding client declaration. A public use still requires a name.
     if typ.isAnonymousGenericType and typ.typeId notin names:
       continue
-    let typeName =
-      if typ.isAnonymousGenericType:
-        nimType(typ.typeId, names)
-      elif typ.kind == ntImportedGeneric:
-        nimType(typ.typeId, names)
-      else:
-        names[typ.nifSymbol]
-    if typ.size >= 0:
-      result.add "  doAssert sizeof(" & typeName & ") == " & $typ.size & "\n"
-    if typ.alignment >= 0:
-      result.add "  doAssert alignof(" & typeName & ") == " & $typ.alignment & "\n"
-    if typ.kind == ntObject:
-      result.add generateFieldChecks(typeName, typ.record, "  ", typ.imported)
-    if typ.opaque and not typ.opaqueRootRef:
-      result.add "  doAssert sizeof(" & typeName & ") == " & $typ.opaqueSize & "\n"
-      result.add "  doAssert alignof(" & typeName & ") == " & $typ.opaqueAlignment & "\n"
-      result.add generateFieldChecks(typeName, typ.record, "  ")
+    withTypeContext(typeContext(typ, api)):
+      let typeName =
+        if typ.isAnonymousGenericType:
+          nimType(typ.typeId, names)
+        elif typ.kind == ntImportedGeneric:
+          nimType(typ.typeId, names)
+        else:
+          names[typ.nifSymbol]
+      if typ.size >= 0:
+        result.add "  doAssert sizeof(" & typeName & ") == " & $typ.size & "\n"
+      if typ.alignment >= 0:
+        result.add "  doAssert alignof(" & typeName & ") == " & $typ.alignment & "\n"
+      if typ.kind == ntObject:
+        result.add generateFieldChecks(typeName, typ.record, "  ", typ.imported)
+      if typ.opaque and not typ.opaqueRootRef:
+        result.add "  doAssert sizeof(" & typeName & ") == " & $typ.opaqueSize & "\n"
+        result.add "  doAssert alignof(" & typeName & ") == " & $typ.opaqueAlignment & "\n"
+        result.add generateFieldChecks(typeName, typ.record, "  ")
   if api.types.anyIt(it.opaque or it.sharedRootRef):
     result.add "  when defined(gcOrc) or not (defined(gcArc) or defined(gcAtomicArc)):\n"
     result.add "    {.error: \"Opaque native types require ARC/atomicARC; ORC tracing is not supported.\".}\n"
@@ -743,75 +892,77 @@ func hasLengthArgument(nimType: string): bool =
 proc params(
     procInfo: NativeProc, names: Table[string, string], includeDefaults = false,
     defaults: openArray[string] = [], nilParams: openArray[int] = [], typesOnly = false,
+    system_alias = "system",
 ): string =
-  var parts: seq[string] = @[]
-  let hasHiddenLengths = procInfo.params.anyIt(it.hiddenLengthCount > 0)
-  var mangledTypes: seq[MangledType]
-  let needsMangledTypes =
-    hasHiddenLengths and
-    procInfo.params.anyIt(
-      it.hiddenLengthCount > 0 and
-        (it.typeSymbol notin names or not hasLengthArgument(names[it.typeSymbol]))
-    )
-  if needsMangledTypes:
-    mangledTypes = mangledParameterTypes(procInfo.cSymbol)
-    if mangledTypes.len != procInfo.params.len:
-      raise newException(
-        NativeArtifactError,
-        "native ABI symbol parameter count does not match its resolved signature: " &
-          procInfo.cSymbol,
+  withTypeContext(routineContext(procInfo)):
+    var parts: seq[string] = @[]
+    let hasHiddenLengths = procInfo.params.anyIt(it.hiddenLengthCount > 0)
+    var mangledTypes: seq[MangledType]
+    let needsMangledTypes =
+      hasHiddenLengths and
+      procInfo.params.anyIt(
+        it.hiddenLengthCount > 0 and
+          (it.typeSymbol notin names or not hasLengthArgument(names[it.typeSymbol]))
       )
-  for index, param in procInfo.params:
-    var typeName, modifier: string
-    if param.hiddenLengthCount > 0:
-      if param.hiddenLengthCount != 1:
+    if needsMangledTypes:
+      mangledTypes = mangledParameterTypes(procInfo.cSymbol)
+      if mangledTypes.len != procInfo.params.len:
         raise newException(
           NativeArtifactError,
-          "native ABI parameter has an unsupported hidden length count: " & param.name,
+          "native ABI symbol parameter count does not match its resolved signature: " &
+            procInfo.cSymbol,
         )
-      let semanticType =
-        if param.typeSymbol in names:
-          names[param.typeSymbol]
-        else:
-          ""
-      let logicalType =
-        if hasLengthArgument(semanticType):
-          semanticType
-        else:
-          renderMangledType(mangledTypes[index], names)
-      if not hasLengthArgument(logicalType):
-        raise newException(
-          NativeArtifactError,
-          "native ABI hidden length is not attached to an open array: " & param.name,
-        )
-      typeName = logicalType
-    else:
-      modifier = if param.byVar: "var " elif param.bySink: "sink " else: ""
-      typeName = nimType(param.typeSymbol, names)
-    let explicitNil = nilParams.len > 0 and index == nilParams[0]
-    let declarationType =
-      if explicitNil: "typeof(nil)"
-      elif index in nilParams: modifier & "(" & typeName & " | typeof(nil))"
-      else: modifier & typeName
-    if typesOnly:
-      parts.add declarationType
-      continue
-    var declaration = nimIdentifier(param.name) & ": " & declarationType
-    if includeDefaults and not explicitNil:
-      if param.defaultValue.len > 0:
-        declaration.add " = "
-        if param.defaultIsEnum:
-          declaration.add typeName & "." & nimIdentifier(param.defaultValue)
-        else:
-          declaration.add param.defaultValue
-      elif index < defaults.len and defaults[index].len > 0:
-        if defaults[index] == "nil":
-          # An opaque reference's nil converter may live in another header.
-          declaration.add " = system.default(" & typeName & ")"
-        else:
-          declaration.add " = " & defaults[index]
-    parts.add declaration
-  result = parts.join("; ")
+    for index, param in procInfo.params:
+      var typeName, modifier: string
+      if param.hiddenLengthCount > 0:
+        if param.hiddenLengthCount != 1:
+          raise newException(
+            NativeArtifactError,
+            "native ABI parameter has an unsupported hidden length count: " & param.name,
+          )
+        let semanticType =
+          if param.typeSymbol in names:
+            names[param.typeSymbol]
+          else:
+            ""
+        let logicalType =
+          if hasLengthArgument(semanticType):
+            semanticType
+          else:
+            renderMangledType(mangledTypes[index], names)
+        if not hasLengthArgument(logicalType):
+          raise newException(
+            NativeArtifactError,
+            "native ABI hidden length is not attached to an open array: " & param.name,
+          )
+        typeName = logicalType
+      else:
+        modifier = if param.byVar: "var " elif param.bySink: "sink " else: ""
+        typeName = nimType(param.typeSymbol, names)
+      let explicitNil = nilParams.len > 0 and index == nilParams[0]
+      let declarationType =
+        if explicitNil: "typeof(nil)"
+        elif index in nilParams: modifier & "(" & typeName & " | typeof(nil))"
+        else: modifier & typeName
+      if typesOnly:
+        parts.add declarationType
+        continue
+      var declaration = nimIdentifier(param.name) & ": " & declarationType
+      if includeDefaults and not explicitNil:
+        if param.defaultValue.len > 0:
+          declaration.add " = "
+          if param.defaultIsEnum:
+            declaration.add enumValueExpression(typeName, param.defaultValue)
+          else:
+            declaration.add param.defaultValue
+        elif index < defaults.len and defaults[index].len > 0:
+          if defaults[index] == "nil":
+            # An opaque reference's nil converter may live in another header.
+            declaration.add " = " & system_alias & ".default(" & typeName & ")"
+          else:
+            declaration.add " = " & defaults[index]
+      parts.add declaration
+    result = parts.join("; ")
 
 proc arguments(procInfo: NativeProc): string =
   result = procInfo.params.mapIt(nimIdentifier(it.name)).join(", ")
@@ -822,10 +973,11 @@ proc iteratorLocalName(proc_info: NativeProc, stem: string): string =
     result.add "Local"
 
 proc returnDeclaration(proc_info: NativeProc, names: Table[string, string]): string =
-  let return_type = nimType(proc_info.returnTypeSymbol, names)
-  if return_type.len > 0:
-    result = ": " & (if proc_info.returnByVar: "var "
-                     elif proc_info.returnByLent: "lent " else: "") & return_type
+  withTypeContext("return type of " & routineContext(proc_info)):
+    let return_type = nimType(proc_info.returnTypeSymbol, names)
+    if return_type.len > 0:
+      result = ": " & (if proc_info.returnByVar: "var "
+                       elif proc_info.returnByLent: "lent " else: "") & return_type
 
 proc defaultAlias(items: var seq[string], key, prefix: string): string =
   var index = items.find(key)
@@ -891,11 +1043,13 @@ proc renderDefault*(
   case expr.kind
   of ndLiteral:
     result = expr.value
+  of ndSystem:
+    result = context.reservedNames.moduleAlias("system") & "." & nimIdentifier(expr.value)
   of ndCast, ndEnum:
     let name = knownTypeExpression(expr.typeSymbol, names)
     if name.len > 0:
       result =
-        if expr.kind == ndEnum: name & "." & nimIdentifier(expr.value)
+        if expr.kind == ndEnum: enumValueExpression(name, expr.value)
         else: name & "(" & children[0] & ")"
   of ndSet:
     result = "{" & children.join(", ") & "}"
@@ -906,7 +1060,8 @@ proc renderDefault*(
     if name.len > 0:
       result = name & "()"
   of ndImport:
-    result = context.imports.defaultAlias(expr.importModule, "binnyDefaultImport") &
+    result = context.reservedNames.moduleAlias(
+      context.imports.defaultAlias(expr.importModule, "binnyDefaultImport")) &
       "." & nimIdentifier(expr.value)
   of ndRoutine:
     if expr.value in context.eligibleRoutines:
@@ -938,7 +1093,9 @@ proc generateBindingRuntime*(
     libraryName = if libraryOverride.len > 0: libraryOverride else: api.libraryName
   if libraryName.len == 0:
     raise newException(NativeArtifactError, "native library loader name is empty")
-  result.add "# Generated by nim_native_dynlib; do not edit.\n\n"
+  result.add "# Generated by nim_native_dynlib; do not edit.\n"
+  result.add "# Generated modules import every module their declarations might name.\n{.warning[UnusedImport]: off.}\n\n"
+  result.add api.systemImport
   if api.types.anyIt(it.sharedRootRef):
     result.add "import std/compilesettings\n\n"
   let declarations = bindingImports(api)
@@ -1059,12 +1216,18 @@ proc binnySameTypeIdentity(x, y: ptr BinnyTypeInfo): bool =
     result.add generateOpaqueRefHelpers(api, names, api.types)
 
 proc generateRoutineDeclarations*(
-    api: NativeApi, names: Table[string, string], sharedApi = NativeApi()
+    api: NativeApi, names: Table[string, string], sharedApi = NativeApi(),
+    include_system_import = true,
 ): string =
   var context: DefaultRenderContext
-  let allRoutines = if sharedApi.procs.len > 0: sharedApi else: api
+  let allRoutines = if sharedApi.procs.len > 0 or sharedApi.types.len > 0: sharedApi else: api
+  context.reservedNames = allRoutines.moduleNames
+  let system_alias = allRoutines.moduleAlias("system")
+  if include_system_import:
+    result.add allRoutines.systemImport
   for routine in allRoutines.procs:
-    if not routine.mayRaise and not routine.iteratorRoutine and routine.returnTypeSymbol.len > 0:
+    if not routine.iteratorRoutine and not routine.borrowedRoutine and
+        routine.returnTypeSymbol.len > 0:
       context.eligibleRoutines[routine.nifSymbol] = routine
   let nilOverloads = explicitNilOverloads(allRoutines, names)
 
@@ -1079,7 +1242,8 @@ proc generateRoutineDeclarations*(
         context.routines.setLen(dependencies)
       defaults[index].add rendered
   for index, path in context.imports:
-    result.add "\nfrom " & path & " as binnyDefaultImport" & $index & " import nil\n"
+    result.add "\nfrom " & path & " as " &
+      context.reservedNames.moduleAlias("binnyDefaultImport" & $index) & " import nil\n"
 
   for index, procInfo in api.procs:
     if procInfo.iteratorRoutine:
@@ -1089,12 +1253,19 @@ proc generateRoutineDeclarations*(
         formals.add iteratorLocalName(procInfo, "binnyStop") & ": bool"
       result.add "type BinnyIterator" & $index & " = iterator(" & formals &
         ")" & returnDeclaration(procInfo, names) & " {.closure.}\n\n"
+  for index, symbol in context.routines:
+    let routine = context.eligibleRoutines[symbol]
+    if routine.mayRaise:
+      result.add "\nproc binnyDefaultProc" & $index & "(" & params(routine, names) & ")" &
+        returnDeclaration(routine, names) & "\n"
   result.add "\n{.push dynlib: nativeLibrary.}\n"
   for index, symbol in context.routines:
     let routine = context.eligibleRoutines[symbol]
-    result.add "\nproc binnyDefaultProc" & $index & "(" & params(routine, names) & ")" &
+    let helper = if routine.mayRaise: "binnyDefaultNativeProc" else: "binnyDefaultProc"
+    result.add "\nproc " & helper & $index & "(" & params(routine, names) & ")" &
       returnDeclaration(routine, names) & " {.importc: " & routine.cSymbol.escape & ".}\n"
-  let hasRaisingProcs = api.procs.anyIt(it.mayRaise)
+  let hasRaisingProcs = api.procs.anyIt(it.mayRaise) or
+    context.routines.anyIt(context.eligibleRoutines[it].mayRaise)
   if hasRaisingProcs:
     if api.exceptionBridgeSymbol.len == 0:
       raise newException(
@@ -1106,7 +1277,9 @@ proc generateRoutineDeclarations*(
 
   for index, procInfo in api.procs:
     let returnDecl = returnDeclaration(procInfo, names)
-    if procInfo.iteratorRoutine:
+    if procInfo.borrowedRoutine:
+      discard # Borrowing declarations must be outside the pushed dynlib pragma.
+    elif procInfo.iteratorRoutine:
       let factory = "binnyIteratorFactory" & $index
       result.add "\nproc " & factory & "(): BinnyIterator" & $index &
         " {.importc: " & procInfo.cSymbol.escape & ".}\n"
@@ -1114,21 +1287,42 @@ proc generateRoutineDeclarations*(
       result.add "\nproc binnyNativeProc" & $index & "(" & params(procInfo, names) & ")" & returnDecl
       result.add " {.importc: " & procInfo.cSymbol.escape & ".}\n"
     else:
-      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index])
+      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index],
+        system_alias = system_alias)
       result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" & formals & ")" & returnDecl
       result.add " {.importc: " & procInfo.cSymbol.escape
       if procInfo.discardable:
         result.add ", discardable"
       result.add ".}\n"
   result.add "\n{.pop.}\n"
+  for procInfo in api.procs:
+    if procInfo.borrowedRoutine:
+      result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" &
+        params(procInfo, names) & ")" & returnDeclaration(procInfo, names) & " {.borrow.}\n"
   if hasRaisingProcs:
     result.add "\nproc binnyCheckPendingException() =\n"
     result.add "  let error = binnyTakePendingException()\n"
     result.add "  if error != nil:\n    raise error\n"
+  for index, symbol in context.routines:
+    let routine = context.eligibleRoutines[symbol]
+    if routine.mayRaise:
+      result.add "\nproc binnyDefaultProc" & $index & "(" & params(routine, names) & ")" &
+        returnDeclaration(routine, names) & " =\n"
+      let invocation = "binnyDefaultNativeProc" & $index & "(" & routine.arguments & ")"
+      if routine.returnByVar or routine.returnByLent:
+        let value = iteratorLocalName(routine, "binnyResult")
+        result.add "  let " & value & " = " &
+          (if routine.returnByVar: "addr " else: "unsafeAddr ") & invocation & "\n"
+        result.add "  binnyCheckPendingException()\n"
+        result.add "  result = " & value & "[]\n"
+      else:
+        result.add "  result = " & invocation & "\n"
+        result.add "  binnyCheckPendingException()\n"
   for index, procInfo in api.procs:
     if procInfo.mayRaise and not procInfo.iteratorRoutine:
       let returnDecl = returnDeclaration(procInfo, names)
-      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index])
+      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index],
+        system_alias = system_alias)
       result.add "\nproc " & nimIdentifier(procInfo.name) & "*(" & formals & ")" & returnDecl
       if procInfo.discardable:
         result.add " {.discardable.}"
@@ -1151,7 +1345,8 @@ proc generateRoutineDeclarations*(
       let state = iteratorLocalName(procInfo, "binnyIterator")
       let value = iteratorLocalName(procInfo, "binnyValue")
       var arguments = procInfo.params.mapIt(nimIdentifier(it.name)).join(", ")
-      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index])
+      let formals = params(procInfo, names, includeDefaults = true, defaults = defaults[index],
+        system_alias = system_alias)
       result.add "\niterator " & nimIdentifier(procInfo.name) & "*(" & formals & ")" & return_decl
       if procInfo.closureEnv:
         result.add " {.closure.}"
@@ -1188,11 +1383,11 @@ proc generateRoutineDeclarations*(
       # Give each variant one required nil so omission still picks the regular binding.
       let name = nimIdentifier(routine.name)
       let formals = params(routine, names, includeDefaults = true, defaults = defaults[index],
-        nilParams = positions)
+        nilParams = positions, system_alias = system_alias)
       var arguments = routine.params.mapIt(nimIdentifier(it.name))
       for offset, position in positions:
         let typeName = nimType(routine.params[position].typeSymbol, names)
-        let defaultValue = "system.default(" & typeName & ")"
+        let defaultValue = system_alias & ".default(" & typeName & ")"
         if offset == 0:
           arguments[position] = defaultValue
         else:
@@ -1210,4 +1405,4 @@ proc generateNativeModule*(
 ): string =
   result = generateBindingRuntime(api, libraryOverride, libraryNameStrdefine)
   let names = typeNames(api, qualifyImports = api.types.anyIt(it.standIn))
-  result.add generateRoutineDeclarations(api, names)
+  result.add generateRoutineDeclarations(api, names, include_system_import = false)

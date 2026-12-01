@@ -2,6 +2,7 @@
 ## base, stand-in Responder and View declared with their implementation, and
 ## inferred Control, Button and TableView with merenda's field defaults.
 import std/[assertions, os, osproc, sequtils, strutils, tempfiles]
+import binny/native_dynlib
 
 proc run(arguments: openArray[string]): string =
   let command = quoteShellCommand(arguments)
@@ -40,25 +41,63 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
   var generated = ""
   for path in walkDirRec(standIns):
     generated.add readFile(path)
-  for declaration in ["Responder* = ref object of agents.DynamicAgent",
-      "View* = ref object of responders.Responder",
-      "Control* = ref object of viewbase.View",
-      "Button* = ref object of controls.Control",
-      "TableView* = ref object of controls.Control",
-      "xEnabled* {.align(8).}: bool = true",
+  let runtime = readFile(temporary / "nimkit_abi.nim")
+  for name in ["StyleRole", "StyleInsets", "StyleRoles", "StyleValue", "StyleScale", "StyleUnit"]:
+    doAssert not (generated & runtime).splitLines.anyIt(it.strip.startsWith(name & "*")),
+      name & " must be imported"
+    doAssert "export stylevalues." & name in runtime, name & " must be re-exported"
+  doAssert "UnusedStyleValue" notin runtime
+  for (name, base) in [("Responder", "DynamicAgent"), ("View", "Responder"),
+      ("Control", "View"), ("Button", "Control"), ("TableView", "Control")]:
+    doAssert generated.splitLines.anyIt(
+      it.strip.startsWith(name & "* = ref object of ") and it.endsWith("." & base)),
+      name & " must inherit " & base
+  for declaration in ["xEnabled* {.align(8).}: bool = true",
       "TableViewOption* {.size: 1.} = enum",
       "AccessibilityTraits* = set[AccessibilityTrait]"]:
     doAssert declaration in generated, declaration & "\n" & generated
 
   # The consumer sees the shared dependency, never the application modules.
-  discard run(@[
+  let consumer_args = @[
     compiler, "c", "-r", "--mm:arc", "-d:useMalloc", "--noNimblePath",
     "--path:" & temporary, "--path:" & temporary / "shared",
     "--nimcache:" & temporary / "consumer-cache",
     "--out:" & temporary / "consumer",
-  ] & flags & @[temporary / "consumer.nim"])
+  ] & flags
+  discard run(consumer_args & @[temporary / "consumer.nim"])
   let manifest = readFile(temporary / "consumer-cache/consumer.json")
   doAssert "application/" notin manifest, "the consumer compiled producer source"
+  block split_bindings:
+    var exports = loadNativeExportConfig(temporary / "exports.json")
+    exports.bindingModules = @[
+      NativeBindingModule(path: "headers/nimkit", sources: @["nimkit.nim"]),
+    ]
+    let bindings = initBifNativeBindingsConfig(
+      expandFilename(temporary / "application/nimkit.nim"), temporary / "cache/c/producer",
+      temporary / "cache/c/libnimkit", expandFilename(temporary / "application"), exports,
+    )
+    doAssert bindings.writeNativeBindings(temporary / "split_abi.nim")
+    let consumer = temporary / "split_consumer.nim"
+    writeFile(consumer, readFile(temporary / "consumer.nim").replace(
+      "import nimkit_abi", "import headers/nimkit"))
+    discard run(consumer_args & @[consumer])
+    let manifest = readFile(temporary / "consumer-cache/consumer.json")
+    doAssert "application/" notin manifest, "the split consumer compiled producer source"
+  block private_module_imports:
+    var exports = loadNativeExportConfig(temporary / "exports.json")
+    for item in exports.typeImports.mitems:
+      if item.name == "*": item.exported = false
+    let bindings = initBifNativeBindingsConfig(
+      expandFilename(temporary / "application/nimkit.nim"), temporary / "cache/c/producer",
+      temporary / "cache/c/libnimkit", expandFilename(temporary / "application"), exports,
+    )
+    doAssert bindings.writeNativeBindings(temporary / "private_abi.nim")
+    let runtime = readFile(temporary / "private_abi.nim")
+    doAssert "export stylevalues." notin runtime
+    let consumer = temporary / "private_consumer.nim"
+    writeFile(consumer, readFile(temporary / "consumer.nim").replace(
+      "import nimkit_abi", "import private_abi"))
+    discard run(consumer_args & @[consumer])
   block generic_opaque_type:
     # Selecting a generic type itself names the specialization to declare.
     let exports = temporary / "exports.json"

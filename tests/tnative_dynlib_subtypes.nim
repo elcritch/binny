@@ -1,5 +1,6 @@
 import std/[assertions, json, os, osproc, sequtils, strutils, tempfiles]
 import binny/native_dynlib
+import binny/native_dynlib/staticlib
 
 proc run(arguments: openArray[string]): string =
   let command = quoteShellCommand(arguments)
@@ -30,6 +31,10 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
   when defined(release):
     flags.add "-d:release"
   discard run(@[compiler, "subtype", "--path:" & repo] & flags & @[source])
+  let generated = readFile(temporary / "subtypes_abi.nim")
+  doAssert "PrivateContentView" notin generated
+  doAssert "proc contentView*" notin generated
+  doAssert "proc number*" notin generated
   let base =
     @[
       compiler,
@@ -81,7 +86,32 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
       doAssert false, "a reconstructed Hidden would have the wrong runtime identity"
     except ValueError as error:
       doAssert "inherits from shared Base" in error.msg, error.msg
+      doAssert "proc makeHidden (producer.nim)" in error.msg, error.msg
+      doAssert "proc roundtripHidden (producer.nim)" in error.msg, error.msg
+  block explicit_private_signature:
+    var explicit = headers
+    explicit.exportConfig.includeProcs.add includeProc("contentView", "producer.nim")
+    try:
+      discard explicit.generateNativeBindings()
+      doAssert false, "explicit private signatures must be rejected"
+    except NativeStaticLibError as error:
+      doAssert "PrivateContentView" in error.msg, error.msg
+      doAssert "required by proc contentView (producer.nim)" in error.msg, error.msg
   doAssert headers.writeNativeBindings(temporary / "split_abi.nim")
+  block shared_declaration_modules:
+    # Projections exported through the same facades share one module, so a
+    # consumer does not compile a C file per declaration.
+    var shards: seq[string]
+    for path in walkFiles(temporary / "split_abi_parts/publicDeclarations*.nim"):
+      shards.add readFile(path)
+    doAssert shards.len == 6, $shards.len
+    doAssert shards.countIt("template withTiming*" in it and
+      "iterator timingOffsets*" in it) == 1, shards.join("\n-----\n")
+    doAssert shards.countIt("template parentDescription*" in it and
+      "template projectedScoped*" notin it) == 1, shards.join("\n-----\n")
+    doAssert shards.countIt("template projectedGroupedImports*" in it and
+      "template projectedSelectiveImports*" in it and
+      "template projectedConflictingAlias*" notin it) == 1, shards.join("\n-----\n")
   let splitConsumer = temporary / "split_consumer.nim"
   writeFile(
     splitConsumer,
@@ -130,6 +160,9 @@ doAssert projectedLevel(ContractLevel(5)) == 5
 doAssert projectedAttributed(default(ContractAttributedString)) == sizeof(pointer)
 doAssert projectedKind() == 1
 doAssert subtypes_abi.projectedKind() == 1
+doAssert projectedGroupedImports() == 21
+doAssert projectedSelectiveImports() == 26
+doAssert projectedConflictingAlias() == 73
 static:
   doAssert base.UnusedChoice is split_abi.UnusedChoice
   doAssert not declared(contracts_a.parentDescription)
@@ -173,7 +206,8 @@ subtypes_abi.withTiming():
   doAssert subtypes_abi.lastTiming() == 5
 doAssert subtypes_abi.lastTiming() == -1
 """)
-  discard run(base & @["-r", contractConsumer])
+  let contract_output = run(base & @["--hint[DuplicateModuleImport]:on", "-r", contractConsumer])
+  doAssert "[DuplicateModuleImport]" notin contract_output, contract_output
   let manifest = readFile(temporary / "consumer-cache/consumer.json")
   let producer_modules = ["producer.nim", "timing.nim", "facade_a.nim",
       "facade_repeat.nim"]

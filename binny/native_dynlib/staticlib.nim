@@ -29,6 +29,7 @@ type
     cSymbol*: string
     mayRaise*: bool
     iteratorRoutine*: bool
+    borrowedRoutine*: bool ## Recreated in the consumer; has no native entry point.
     inlineRoutine: bool
     sourceLine, sourceColumn: int
     expansionLine, expansionColumn: int
@@ -274,6 +275,27 @@ proc matchesNativeSource*(
     sourceSelectorPaths(sourcePath, sourceRoot, compilerPaths), name
   )
 
+proc selectedOnlyByNamePattern(
+    routine: NativeExportSymbol, sourceRoot: string, compilerPaths: openArray[string],
+    exportConfig: NativeExportConfig,
+    matchesParameters: ParameterMatcher,
+): bool =
+  ## Whether ``includeProcs`` selects the routine only through name globs.
+  let
+    candidates = sourceSelectorPaths(routine.sourcePath, sourceRoot, compilerPaths)
+    name = semanticName(routine.nifSymbol)
+  for selector in exportConfig.includeProcs:
+    if selector.matchesNativeSourcePaths(candidates, name) and
+        (selector.typeArgs.len == 0 or routine.genericArgumentSelectors.len == 0 or
+         selector.typeArgs == routine.genericArgumentSelectors or
+         selector.typeArgs == routine.genericCompilerArgumentSelectors) and
+        (selector.paramTypes.isNone or
+         matchesParameters(routine.nifSymbol, selector.paramTypes.get)):
+      if '*' notin selector.name or selector.typeArgs.len > 0 or
+          selector.paramTypes.isSome:
+        return false
+      result = true
+
 proc compilerRelativeSourcePath(
     sourcePath, sourceRoot: string, compilerPaths: openArray[string]
 ): string =
@@ -329,11 +351,18 @@ iterator semanticBifPaths*(nimcacheDir: string): string =
     for path in walkFiles(nimcacheDir / "*.s.bif"):
       yield path
 
+proc loadNativeBif*(path: string): BifModule =
+  ## Native binding generation revisits metadata across several passes.
+  ## Use owned tokens so completed passes release their buffers and pools.
+  let file = open(path, fmRead)
+  defer: close(file)
+  loadFromFile(file)
+
 proc findSemanticBifPath*(nimcacheDir, sourcePath: string): string =
   ## Finds the semantic BIF whose module source matches ``sourcePath``.
   let expected = normalizedAbsolutePath(sourcePath)
   for path in semanticBifPaths(nimcacheDir):
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     let candidate = module.readModuleSource()
     if candidate.len > 0 and normalizedAbsolutePath(candidate) == expected:
       return path
@@ -489,7 +518,7 @@ proc activeSemanticModules(nimcacheDir, mainSource: string): HashSet[string] =
     let identity = pending.pop()
     if identity in result: continue
     result.incl identity
-    var module = bif.load(paths[identity])
+    var module = loadNativeBif(paths[identity])
     var root = module.buf.beginRead()
     var child = root.childCursor()
     while child.hasMore:
@@ -722,7 +751,7 @@ proc inferNativeTypes*(
     let identity = bifModuleSuffix(path)
     if active.len > 0 and identity notin active:
       continue
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     let source = module.readModuleSource().normalizedAbsolutePath
     let sourcePaths = sourceSelectorPaths(source, sourceRoot, compilerPaths)
     for symbol, visibility, declaration in module.declarations:
@@ -819,54 +848,63 @@ proc nativeOpaqueExports*(
   if selectors.len == 0: return
   let active = activeSemanticModules(nimcacheDir, mainSource)
   let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
-  for (selector, shared, standIn) in selectors:
-    var matches: seq[NativeOpaqueExport]
-    for path in semanticBifPaths(nimcacheDir):
-      let identity = bifModuleSuffix(path)
-      if active.len > 0 and identity notin active:
+  var selectorsByName: Table[string, seq[int]]
+  for index, (selector, _, _) in selectors:
+    selectorsByName.mgetOrPut(selector.name, @[]).add index
+  var matches = newSeq[seq[NativeOpaqueExport]](selectors.len)
+  for path in semanticBifPaths(nimcacheDir):
+    let identity = bifModuleSuffix(path)
+    if active.len > 0 and identity notin active:
+      continue
+    var module = loadNativeBif(path)
+    let source = module.readModuleSource().normalizedAbsolutePath
+    let sourcePaths = sourceSelectorPaths(source, sourceRoot, compilerPaths)
+    for symbol, visibility, declaration in module.declarations:
+      if visibility != ivExported or semanticModule(symbol) != identity:
         continue
-      var module = bif.load(path)
-      let source = module.readModuleSource().normalizedAbsolutePath
-      let sourcePaths = sourceSelectorPaths(source, sourceRoot, compilerPaths)
-      for symbol, visibility, declaration in module.declarations:
-        if visibility == ivExported and semanticModule(symbol) == identity and
-            not declaration.findChildTag("type").cursorIsNil and
-            includeProc(selector.name, selector.source).matchesNativeSourcePaths(
-              sourcePaths, symbol.semanticName
-            ):
-          let sourceType = declaration.findChildTag("type0")
-          if not sourceType.cursorIsNil and not sourceType.findChildTag("genericparams").cursorIsNil:
-            if shared:
-              fail("subclassable native type " & selector.name &
-                " requires a concrete reference; select a named specialization in typeImports")
-            fail("opaque native type " & selector.name & " is generic; declare a named " &
-              "specialization such as `Float" & selector.name & "* = " & selector.name &
-              "[float32]` and select that name in opaqueTypes")
-          if standIn and declaration.refObjectBody.cursorIsNil:
-            fail("stand-in native type " & selector.name &
-              " must be declared as `ref object`")
-          matches.add NativeOpaqueExport(
-            sourcePath: source,
-            typeName: selector.name,
-            nifSymbol: symbol,
-            hookPrefix: "binny_opaque_" & symbol.mangleCName,
-            subclassable: shared,
-            standIn: standIn,
-            inferred: selector.inferred,
-            fieldNames: if standIn: declaration.exportedFieldNames else: @[],
-            fieldDefaults: if standIn: declaration.fieldDefaults else: @[],
-          )
-    if matches.len != 1:
+      let name = symbol.semanticName
+      if name notin selectorsByName or declaration.findChildTag("type").cursorIsNil:
+        continue
+      for index in selectorsByName[name]:
+        let (selector, shared, standIn) = selectors[index]
+        if not includeProc(selector.name, selector.source).matchesNativeSourcePaths(
+            sourcePaths, name):
+          continue
+        let sourceType = declaration.findChildTag("type0")
+        if not sourceType.cursorIsNil and not sourceType.findChildTag("genericparams").cursorIsNil:
+          if shared:
+            fail("subclassable native type " & selector.name &
+              " requires a concrete reference; select a named specialization in typeImports")
+          fail("opaque native type " & selector.name & " is generic; declare a named " &
+            "specialization such as `Float" & selector.name & "* = " & selector.name &
+            "[float32]` and select that name in opaqueTypes")
+        if standIn and declaration.refObjectBody.cursorIsNil:
+          fail("stand-in native type " & selector.name &
+            " must be declared as `ref object`")
+        matches[index].add NativeOpaqueExport(
+          sourcePath: source,
+          typeName: selector.name,
+          nifSymbol: symbol,
+          hookPrefix: "binny_opaque_" & symbol.mangleCName,
+          subclassable: shared,
+          standIn: standIn,
+          inferred: selector.inferred,
+          fieldNames: if standIn: declaration.exportedFieldNames else: @[],
+          fieldDefaults: if standIn: declaration.fieldDefaults else: @[],
+        )
+  for index, (selector, shared, _) in selectors:
+    if matches[index].len != 1:
       fail(
         "native opaque type " & selector.name &
           " requires exactly one source-owned match"
       )
+    let matched = matches[index][0]
     for previous in result:
-      if previous.nifSymbol == matches[0].nifSymbol:
+      if previous.nifSymbol == matched.nifSymbol:
         if previous.subclassable != shared:
           fail("a type cannot be both imported and opaque: " & selector.name)
         fail("duplicate native opaque type: " & selector.name)
-    result.add matches[0]
+    result.add matched
 
 proc applyExportConfig(
     symbols: openArray[NativeExportSymbol],
@@ -992,7 +1030,8 @@ proc rejectForbiddenExceptions(
     )
 
 proc publicRoutineSymbols*(
-    nimcacheDir, sourceRoot: string, exportConfig = NativeExportConfig(), mainSource = ""
+    nimcacheDir, sourceRoot: string, exportConfig = NativeExportConfig(), mainSource = "",
+    includeBorrowed = false,
 ): seq[NativeExportSymbol] =
   ## Returns public, runtime routine declarations owned by application modules.
   ##
@@ -1000,6 +1039,8 @@ proc publicRoutineSymbols*(
   ## and external dependencies in the same nimcache are deliberately excluded.
   ## ``mainSource`` bounds concrete generic instances to its semantic import
   ## graph. Prepared C builds retain this source in their build state.
+  ## ``includeBorrowed`` also returns consumer-side borrowing declarations;
+  ## they must never be rooted or resolved as native entry points.
   let root = normalizedAbsolutePath(sourceRoot)
   let compilerPaths = nativeCompilerSearchPaths(nimcacheDir)
   var paths: seq[string]
@@ -1011,8 +1052,25 @@ proc publicRoutineSymbols*(
   proc loadEvidence() =
     if evidence.sources.len == 0:
       for path in paths:
-        var module = bif.load(path)
+        var module = loadNativeBif(path)
         evidence.addModule(module, bifModuleSuffix(path), module.readModuleSource())
+
+  var return_type_exclusions: Table[string, string]
+  proc excludedReturnType(declaration: Cursor): string =
+    if exportConfig.excludeReturnTypes.len == 0:
+      return
+    loadEvidence()
+    for nominal in evidence.returnTypeNominals(declaration):
+      if nominal notin return_type_exclusions:
+        let source = evidence.sources.getOrDefault(nominal.semanticModule)
+        var excluded = ""
+        for selector in exportConfig.excludeReturnTypes:
+          if includeProc(selector.name, selector.source).matchesNativeSource(
+              source, sourceRoot, compilerPaths, nominal.semanticName):
+            excluded = nominal.semanticName & " (" & source & ")"
+        return_type_exclusions[nominal] = excluded
+      if return_type_exclusions[nominal].len > 0:
+        return return_type_exclusions[nominal]
 
   type TypeSpelling = tuple[relative, package: string]
   var source_spellings: Table[string, TypeSpelling]
@@ -1043,7 +1101,7 @@ proc publicRoutineSymbols*(
     if mainSource.len > 0: mainSource else: recorded_source)
 
   for path in paths:
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     let source = module.readModuleSource()
     if source.len == 0:
       continue
@@ -1076,12 +1134,14 @@ proc publicRoutineSymbols*(
               inlineRoutine = true
             typeParts.skip
         var implementation: Cursor
+        var borrowedRoutine = false
         var children = declaration.childCursor()
         while children.hasMore:
           if children.kind == TagLit and children.tagName in routineKinds and
               not children.findChildTag("ht").cursorIsNil:
             implementation = children
             let pragmas = children.findChildTag("pragma")
+            borrowedRoutine = not pragmas.cursorIsNil and pragmas.hasDescendantIdent("borrow")
             inlineRoutine = inlineRoutine or
               (not pragmas.cursorIsNil and pragmas.hasDescendantIdent("inline"))
           children.skip
@@ -1091,6 +1151,7 @@ proc publicRoutineSymbols*(
           backendNifSymbol: methodDispatcherSymbol(declaration),
           mayRaise: declaration.routineCanRaise,
           inlineRoutine: inlineRoutine,
+          borrowedRoutine: borrowedRoutine,
           iteratorRoutine: not declaration.findChildTag("iterator").cursorIsNil,
           sourceLine: int(position.line), sourceColumn: int(position.col),
           declarationFile: declaration.lineInfoFile,
@@ -1120,6 +1181,8 @@ proc publicRoutineSymbols*(
             instance.declaration.routineCanRaise,
         genericOrigin: instance.origin, sourceLine: int(position.line),
         sourceColumn: int(position.col),
+        # Includes retain their declaration file, distinct from the owning module.
+        declarationFile: instance.declaration.lineInfoFile,
         iteratorRoutine: not instance.declaration.findChildTag("iterator").cursorIsNil,
       )
 
@@ -1133,7 +1196,8 @@ proc publicRoutineSymbols*(
       var spellings: seq[TypeSpelling]
       try:
         var sources: seq[string]
-        let parameters = evidence.overloadParameterTypes(declaration, sources)
+        let parameters = evidence.overloadParameterTypes(
+          declaration, sources, allowPrivateNominals = true)
         for parameter in parameters:
           spellings.add selectorSpelling(parameter, sources)
         parameter_spellings[symbol] = some(spellings)
@@ -1166,18 +1230,35 @@ proc publicRoutineSymbols*(
         var routine: NativeExportSymbol
         for candidate in generic_instances:
           if candidate.nifSymbol == instance.symbol: routine = candidate
-        routine.genericArguments = evidence.specializationArguments(
-          evidence.originDeclaration(instance.origin), instance.declaration, routine.genericSources)
-        routine.genericSignature = routine.nifSymbol.semanticName &
-          evidence.signatureKey(instance.declaration)
-        for argument in routine.genericArguments:
-          let spelling = selectorSpelling(argument, routine.genericSources)
-          routine.genericArgumentSelectors.add spelling.relative
-          routine.genericCompilerArgumentSelectors.add spelling.package
-        let key = routine.genericOrigin & "\x1f" & routine.genericArguments.join("\x1f")
-        if key notin seen:
-          seen.incl key
+        if excludedReturnType(instance.declaration).len > 0 and
+            (exportConfig.includeProcs.len == 0 or routine.selectedOnlyByNamePattern(
+              sourceRoot, compilerPaths, exportConfig, matchesParameters)):
+          # Keep the match until final selection, without requiring consumers
+          # to spell arguments of a return type they deliberately excluded.
           result.add routine
+        else:
+          try:
+            routine.genericArguments = evidence.specializationArguments(
+              evidence.originDeclaration(instance.origin), instance.declaration,
+              routine.genericSources,
+              allowPrivateNominals = excludedReturnType(instance.declaration).len > 0)
+          except GenericExportError:
+            # A name pattern selects the specializations consumers can spell.
+            # The producer may also instantiate the routine with private types.
+            if routine.selectedOnlyByNamePattern(
+                sourceRoot, compilerPaths, exportConfig, matchesParameters):
+              continue
+            raise
+          routine.genericSignature = routine.nifSymbol.semanticName &
+            evidence.signatureKey(instance.declaration)
+          for argument in routine.genericArguments:
+            let spelling = selectorSpelling(argument, routine.genericSources)
+            routine.genericArgumentSelectors.add spelling.relative
+            routine.genericCompilerArgumentSelectors.add spelling.package
+          let key = routine.genericOrigin & "\x1f" & routine.genericArguments.join("\x1f")
+          if key notin seen:
+            seen.incl key
+            result.add routine
   # A macro can give multiple generated overloads both the same name position
   # and the same expansion site. Ask the compiler to compare their formal types.
   type RoutineLocation = tuple
@@ -1186,19 +1267,121 @@ proc publicRoutineSymbols*(
   proc location(routine: NativeExportSymbol): RoutineLocation =
     (routine.nifSymbol.semanticName, routine.declarationFile, routine.expansionFile,
      routine.sourceLine, routine.sourceColumn, routine.expansionLine, routine.expansionColumn)
+  proc genericLocation(routine: NativeExportSymbol): RoutineLocation =
+    # Concrete instances retain the name position but not the expansion site.
+    result = routine.location
+    result.expansionFile = ""
+    result.expansionLine = 0
+    result.expansionColumn = 0
   var locationCounts = initCountTable[RoutineLocation]()
+  var genericLocationCounts = initCountTable[RoutineLocation]()
   for routine in result:
-    if routine.genericOrigin.len == 0: locationCounts.inc routine.location
+    if routine.genericOrigin.len == 0:
+      locationCounts.inc routine.location
+      genericLocationCounts.inc routine.genericLocation
+  if generic_instances.len > 0:
+    # Generic declarations are absent from the runtime routine list. Count
+    # their origins, including overloads the producer did not instantiate.
+    for origin in generic_origins.keys:
+      let
+        declaration = evidence.originDeclaration(origin)
+        position = declaration.rawLineInfo
+      genericLocationCounts.inc (origin.semanticName, declaration.lineInfoFile, "",
+        int(position.line), int(position.col), 0, 0)
   result = applyExportConfig(
     result, sourceRoot, compilerPaths, exportConfig, matchesParameters, matched_exclusions
   )
+  if exportConfig.excludeReturnTypes.len > 0:
+    loadEvidence()
+    var eligible: seq[NativeExportSymbol]
+    for routine in result:
+      let declaration =
+        if routine.nifSymbol in concrete_declarations:
+          concrete_declarations[routine.nifSymbol]
+        else:
+          evidence.originDeclaration(routine.nifSymbol)
+      let excluded = excludedReturnType(declaration)
+      if excluded.len == 0:
+        eligible.add routine
+      elif exportConfig.includeProcs.len > 0 and not routine.selectedOnlyByNamePattern(
+          sourceRoot, compilerPaths, exportConfig, matchesParameters):
+        fail("routine " & routine.nifSymbol.semanticName & " (" & routine.sourcePath &
+          ") returns " & excluded & ", excluded by excludeReturnTypes; remove the " &
+          "return type exclusion to export this routine explicitly")
+    result = eligible
+  var callable: seq[NativeExportSymbol]
+  for routine in result:
+    # Default exports can reconstruct private signature types as anonymous
+    # ABI declarations. Apply the public-name policy to explicit selections.
+    if not routine.borrowedRoutine and exportConfig.includeProcs.len > 0:
+      loadEvidence()
+      let declaration =
+        if routine.nifSymbol in concrete_declarations:
+          concrete_declarations[routine.nifSymbol]
+        else:
+          evidence.originDeclaration(routine.nifSymbol)
+      let private_type = evidence.privateSignatureType(declaration)
+      if private_type.len > 0:
+        if routine.selectedOnlyByNamePattern(
+            sourceRoot, compilerPaths, exportConfig, matchesParameters):
+          continue
+        var kind = "proc"
+        for candidate in routineKinds:
+          if not declaration.findChildTag(candidate).cursorIsNil:
+            kind = candidate
+            break
+        fail("type " & private_type.semanticName & " needs a public type declaration; " &
+          "required by " & kind & " " & routine.nifSymbol.semanticName & " (" &
+          relativePath(routine.sourcePath, root).replace('\\', '/') & ")")
+    if routine.borrowedRoutine:
+      loadEvidence()
+      let declaration = evidence.originDeclaration(routine.nifSymbol)
+      try:
+        var sources: seq[string]
+        let signature = evidence.routineSignatureTypes(declaration, sources)
+        # Borrowing must resolve to the same implementation in the consumer.
+        # System operators (including dollars) are implicitly in scope there.
+        var target: Cursor
+        var child = declaration.childCursor()
+        while child.hasMore:
+          if child.kind == TagLit and child.tagName in routineKinds and
+              not child.findChildTag("ht").cursorIsNil:
+            target = child.findLastChildKind(Symbol)
+          child.skip
+        let target_source = if target.cursorIsNil: ""
+                            else: evidence.sources.getOrDefault(target.symName.semanticModule)
+        if not (target_source.replace('\\', '/').endsWith("/lib/system.nim") or
+            target_source.replace('\\', '/').endsWith("/lib/system/dollars.nim")):
+          fail("borrowed routine " & routine.nifSymbol.semanticName &
+            " requires a producer-side borrowing target unavailable to the consumer")
+        for opaque in exportConfig.opaqueTypes:
+          for identity, source in evidence.sources:
+            if includeProc(opaque.name, opaque.source).matchesNativeSource(
+                source, sourceRoot, compilerPaths, opaque.name):
+              let name = "binnyGenericModule_" & identity & ".`" & opaque.name & "`"
+              if signature.anyIt(name in it):
+                fail("borrowed routine " & routine.nifSymbol.semanticName &
+                  " requires the distinct declaration of opaque type " & opaque.name)
+        if includeBorrowed:
+          callable.add routine
+      except GenericExportError, NativeStaticLibError:
+        if exportConfig.includeProcs.len > 0 and not routine.selectedOnlyByNamePattern(
+            sourceRoot, compilerPaths, exportConfig, matchesParameters):
+          fail("cannot generate consumer borrowing for " & routine.nifSymbol.semanticName &
+            ": " & getCurrentExceptionMsg())
+    else:
+      callable.add routine
+  result = callable
   result.rejectForbiddenExceptions(sourceRoot, exportConfig)
   for routine in result.mitems:
-    if routine.genericOrigin.len == 0 and locationCounts[routine.location] > 1:
+    let generic_instance = routine.genericOrigin.len > 0
+    if (generic_instance and genericLocationCounts[routine.genericLocation] > 1) or
+        (not generic_instance and locationCounts[routine.location] > 1):
       loadEvidence()
       routine.matchParameterTypes = true
       routine.overloadParameters = evidence.overloadParameterTypes(
-        evidence.originDeclaration(routine.nifSymbol), routine.genericSources)
+        if generic_instance: concrete_declarations[routine.nifSymbol]
+        else: evidence.originDeclaration(routine.nifSymbol), routine.genericSources)
   var signatures: Table[string, string]
   for routine in result:
     if routine.genericOrigin.len == 0: continue
@@ -1217,7 +1400,7 @@ proc nativeHookSymbols*(nimcacheDir, sourceRoot: string): seq[NativeHookSymbol] 
   paths.sort()
 
   for path in paths:
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     let source = module.readModuleSource()
     if source.len == 0:
       continue
@@ -1585,7 +1768,7 @@ proc resolveCNativeSymbols(
     var backendSource = symbol.sourcePath
     if backendModule != symbol.nifSymbol.semanticModule or symbol.genericOrigin.len > 0:
       if backendModule notin backendSources:
-        var module = bif.load(nimcacheDir / (backendModule & ".s.bif"))
+        var module = loadNativeBif(nimcacheDir / (backendModule & ".s.bif"))
         backendSources[backendModule] = module.readModuleSource()
       backendSource = backendSources[backendModule]
     let prefix = symbol.backendSymbol.cSymbolPrefix
@@ -1735,6 +1918,10 @@ proc binnySameParameters(candidate, expected: NimNode): bool {.compileTime.} =
         return false
       inc position
   result = position == wanted.len
+
+template binnyTrySpecialize(candidate: untyped): untyped =
+  when compiles(candidate): candidate
+  else: nil
 
 proc binnyCatch(body: NimNode): NimNode {.compileTime.} =
   when declared(binnyPendingException):
@@ -1946,14 +2133,28 @@ macro binnyBaseObject(T: typedesc): untyped =
     content.add "proc " & opaque.hookPrefix &
       "Alignment(): int {.used, exportc.} = alignof(" & storage & ")\n"
 
-  var generic_sources = initHashSet[string]()
+  var generic_modules: OrderedTable[string, string]
   for routine in routines:
     for source in routine.genericSources:
-      if source notin generic_sources:
-        generic_sources.incl source
-        let identity = bifModuleSuffix(findSemanticBifPath(outputPath.parentDir, source))
-        content.add "import " & (source.splitFile.dir / source.splitFile.name).nimStringLiteral &
-          " as binnyGenericModule_" & identity & "\n"
+      discard generic_modules.hasKeyOrPut(source.normalizedAbsolutePath, "")
+  if generic_modules.len > 0:
+    var unresolved = generic_modules.len
+    for path in semanticBifPaths(outputPath.parentDir):
+      var module = loadNativeBif(path)
+      let source = module.readModuleSource()
+      if source.len == 0:
+        continue
+      let absolute_source = source.normalizedAbsolutePath
+      if absolute_source in generic_modules and generic_modules[absolute_source].len == 0:
+        generic_modules[absolute_source] = bifModuleSuffix(path)
+        dec unresolved
+        if unresolved == 0:
+          break
+    for source, identity in generic_modules:
+      if identity.len == 0:
+        fail("semantic BIF not found for: " & source)
+      content.add "import " & (source.splitFile.dir / source.splitFile.name).nimStringLiteral &
+        " as binnyGenericModule_" & identity & "\n"
 
   # `owner` identifies the semantic module even when a routine was included
   # from a file that may also be included by another module.
@@ -1981,7 +2182,8 @@ proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
       content.add "    if binnyOwnedBy(symbol, " & source.nimStringLiteral & ") and\n"
       content.add "        implementation.kind in {nnkProcDef, nnkFuncDef, " &
         "nnkMethodDef, nnkConverterDef} and\n"
-      content.add "        implementation[2].kind == nnkEmpty:\n"
+      content.add "        implementation[2].kind == nnkEmpty and\n"
+      content.add "        implementation[6].kind notin {nnkEmpty, nnkSym}:\n"
       content.add "      result.add newLetStmt(genSym(nskLet, " &
         "\"binnyRoot\"), symbol)\n"
       content.add "\n" & keepMacro & "()\n"
@@ -1994,9 +2196,14 @@ proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
         keepMacro = "binnyExportInline" & $index
         exportName = result[routine.thunkKey].getStr
         thunk_builder = if routine.iteratorRoutine: "binnyIteratorFactory" else: "binnyInlineThunk"
-      let macroParameter = if routine.matchParameterTypes: "expected: typed" else: ""
+      let
+        match_specialization = routine.matchParameterTypes and routine.genericOrigin.len > 0
+        macroParameter = if routine.matchParameterTypes: "expected: typed" else: ""
       content.add "\nmacro " & keepMacro & "(" & macroParameter & "): untyped =\n"
-      content.add "  result = newStmtList()\n"
+      if match_specialization:
+        content.add "  result = newCall(bindSym(\"binnySpecialize" & $index & "\"), expected)\n"
+      else:
+        content.add "  result = newStmtList()\n"
       content.add "  for symbol in bindSym(" & name.nimStringLiteral & ", brForceOpen):\n"
       content.add "    let implementation = symbol.getImpl\n"
       content.add "    if implementation.kind notin {nnkProcDef, nnkFuncDef, " &
@@ -2006,7 +2213,7 @@ proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
       let declarationFile = if routine.declarationFile.len > 0: routine.declarationFile else: source
       content.add "    if binnyOwnedBy(symbol, " & source.nimStringLiteral & ") and\n"
       content.add "        position.filename == " & declarationFile.nimStringLiteral & " and\n"
-      if routine.matchParameterTypes:
+      if routine.matchParameterTypes and not match_specialization:
         content.add "        binnySameParameters(symbol, expected) and\n"
       if routine.expansionFile.len > 0:
         content.add "        implementation.lineInfoObj.filename == " & routine.expansionFile.nimStringLiteral & " and\n"
@@ -2021,22 +2228,40 @@ proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
         content.add "      var specialization = newTree(nnkBracketExpr, symbol)\n"
         for argument in routine.genericArguments:
           content.add "      specialization.add parseExpr(" & argument.nimStringLiteral & ")\n"
-        content.add "      result.add newCall(bindSym(" & specialization_macro.nimStringLiteral &
-          "), specialization)\n"
+        if match_specialization:
+          content.add "      result.add newCall(bindSym(\"binnyTrySpecialize\"), specialization)\n"
+        else:
+          content.add "      result.add newCall(bindSym(" & specialization_macro.nimStringLiteral &
+            "), specialization)\n"
       else:
         content.add "      result.add " & thunk_builder & "(symbol, " &
           exportName.nimStringLiteral & ", " & $routine.mayRaise & ")\n"
-      content.add "  if result.len != 1:\n"
-      content.add "    error(" & ("cannot identify native export " &
-        routine.nifSymbol).nimStringLiteral & ")\n"
+      if not match_specialization:
+        content.add "  if result.len != 1:\n"
+        content.add "    error(" & ("cannot identify native export " &
+          routine.nifSymbol).nimStringLiteral & ")\n"
       if routine.genericOrigin.len > 0:
         let specialization_macro = "binnySpecialize" & $index
         # Place the typed helper before the macro that binds it.
         let insertion = content.rfind("\nmacro " & keepMacro)
-        content.insert("\nmacro " & specialization_macro & "(symbol: typed): untyped =\n" &
-          "  result = " & thunk_builder & "(symbol, " & exportName.nimStringLiteral &
-            ", " & $routine.mayRaise & ")\n",
-          insertion)
+        var specialization = "\nmacro " & specialization_macro
+        if match_specialization:
+          # Compare concrete signatures after the compiler resolves each
+          # candidate; incompatible generic constraints yield nil instead.
+          specialization.add "(expected: typed, candidates: varargs[typed]): untyped =\n"
+          specialization.add "  result = newStmtList()\n"
+          specialization.add "  for symbol in candidates:\n"
+          specialization.add "    if symbol.kind == nnkSym and binnySameParameters(symbol, expected):\n"
+          specialization.add "      result.add " & thunk_builder & "(symbol, " &
+            exportName.nimStringLiteral & ", " & $routine.mayRaise & ")\n"
+          specialization.add "  if result.len != 1:\n"
+          specialization.add "    error(" & ("cannot identify native export " &
+            routine.nifSymbol).nimStringLiteral & ")\n"
+        else:
+          specialization.add "(symbol: typed): untyped =\n"
+          specialization.add "  result = " & thunk_builder & "(symbol, " &
+            exportName.nimStringLiteral & ", " & $routine.mayRaise & ")\n"
+        content.insert(specialization, insertion)
       if routine.matchParameterTypes:
         var parameters: seq[string]
         for i, typ in routine.overloadParameters: parameters.add "p" & $i & ": " & typ

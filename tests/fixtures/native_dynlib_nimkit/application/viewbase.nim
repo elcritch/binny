@@ -1,6 +1,6 @@
 ## Declarations and implementation in one module, as merenda's viewbase.nim.
 import bumpy, chroma
-import agents, responders
+import agents, responders, stylevalues
 export responders
 
 type
@@ -11,6 +11,14 @@ type
   AccessibilityTrait* = enum
     atButton
     atHeader
+
+  FieldQualifier* = enum
+    bumpy
+    agents
+    viewbase
+    binny_StandInEnums
+    binny_DefaultImport0
+    binny_TypeImport0
 
   AccessibilityTraits* = set[AccessibilityTrait]
     ## A named set, as merenda's core/types.nim declares it.
@@ -23,11 +31,14 @@ type
     xIdentifier*: string
     xProps*: set[ViewProperty]
     xAccessibilityTraits*: AccessibilityTraits
+    xQualifier*: FieldQualifier = FieldQualifier.bumpy
     xFrame*: Rect
     xBackgroundColor*: Color
     xSubviews*: seq[View]
     xSuperview: View
     xLayoutLimits*: LayoutLimits
+    xStyle*: StyleInsets
+    xStyleRoles*: StyleRoles = {srView}
 
 proc initViewFields*(view: View, frame: Rect, identifier = "") =
   view.xFrame = frame
@@ -59,3 +70,23 @@ proc describeTree*(root: View): string =
   result = root.describe
   for child in root.xSubviews:
     result.add ";" & child.describeTree
+
+proc styleAmount*(value: StyleInsets = insets()): float = value.amount
+
+proc styleRole*(role = srButton): StyleRole = role
+
+proc roleFlags*(role = srButton, enabled = true, hidden = false): string =
+  $role & " " & $enabled & " " & $hidden
+
+proc hasViewRole*(roles: StyleRoles = {srView}): bool = srView in roles
+
+proc styleValue*(value: StyleValue[int]): int = value.value
+
+proc initTextOptions*(limit = 7, role = srView): StyleInsets =
+  insets(float(limit), role)
+
+proc paginate*(options = initTextOptions()): float = options.amount
+
+proc constantInset*(amount = DefaultInset): float = amount
+
+proc unsupportedStyleDefault*(duration = styledDuration()): float = duration

@@ -11,6 +11,7 @@ type
   NativeBifError* = object of ValueError
 
   AbiProcEntry = object
+    borrowedRoutine: bool
     genericOrigin: string
     nifSymbol: string
     cSymbol: string
@@ -56,6 +57,8 @@ type
     baseTypeSymbol: string
     indexTypeSymbol: string
     elementTypeSymbol: string
+    ## Conversion routine named by ``varargs[T, conversion]``.
+    varargsConverter: string
     genericTypeSymbol: string
     genericArguments: seq[string]
     arrayLength: int64
@@ -334,6 +337,7 @@ type CompilerTypeContext = object
   rangeLengths: Table[string, int64]
   rangeBounds: Table[string, tuple[low, high: string]]
   procTypes: Table[string, NativeProc]
+  varargsConverters: Table[string, string]
   parameterDeclarations: ptr Table[string, Cursor]
 
 proc initCompilerTypeContext(): CompilerTypeContext =
@@ -348,6 +352,7 @@ proc initCompilerTypeContext(): CompilerTypeContext =
   result.rangeLengths = initTable[string, int64]()
   result.rangeBounds = initTable[string, tuple[low, high: string]]()
   result.procTypes = initTable[string, NativeProc]()
+  result.varargsConverters = initTable[string, string]()
   result.nextModuleId = 1
 
 proc compilerModuleId(context: var CompilerTypeContext, suffix: string): int32 =
@@ -768,8 +773,7 @@ proc loadCompilerTypeDef(context: var CompilerTypeContext, node: var Cursor): PT
       if result.kind == tyProc and nodeValue.tagName == "formalparams":
         procNode = nodeValue
       context.scanCompilerTypeDefs(nodeValue)
-      case nodeValue.kind
-      of TagLit:
+      if nodeValue.kind == TagLit:
         case nodeValue.tagName
         of "reclist":
           context.records[name] = bifRecord(nodeValue)
@@ -778,10 +782,14 @@ proc loadCompilerTypeDef(context: var CompilerTypeContext, node: var Cursor): PT
         of "range":
           context.rangeLengths[name] = bifRangeLength(nodeValue)
           context.rangeBounds[name] = bifRangeBounds(nodeValue)
+        of "ident":
+          # ``varargs[T, conversion]`` keeps the routine name for each call site.
+          if result.kind == tyVarargs:
+            let routine_name = nodeValue.findChildKind(Ident)
+            if not routine_name.cursorIsNil:
+              context.varargsConverters[name] = routine_name.strVal
         else:
           discard
-      else:
-        discard
       skip node
 
     result.ownerFieldImpl = context.loadCompilerSymbol(node)
@@ -929,6 +937,8 @@ proc compilerAbiLayout(
     # final son, matching ``ast.elementType``/``typeBodyImpl``.
     if typ.sonsImpl.len > 0:
       result.elementTypeSymbol = context.compilerTypeSymbol(typ.sonsImpl[^1])
+    if typ.kind == tyVarargs:
+      result.varargsConverter = context.varargsConverters.getOrDefault(symbol)
   else:
     discard
 
@@ -974,6 +984,8 @@ proc mergeLayout(layouts: var Table[string, AbiTypeEntry], layout: AbiTypeEntry)
     merged.indexTypeSymbol = layout.indexTypeSymbol
   if merged.elementTypeSymbol.len == 0:
     merged.elementTypeSymbol = layout.elementTypeSymbol
+  if merged.varargsConverter.len == 0:
+    merged.varargsConverter = layout.varargsConverter
   if merged.procInfo.nifSymbol.len == 0:
     merged.procInfo = layout.procInfo
   if merged.genericTypeSymbol.len == 0:
@@ -1103,6 +1115,7 @@ proc parseNativeType(
     typ.kind = if payload.cursorIsNil: ntRef else: ntRefObject
   elif not pointerType.cursorIsNil:
     typ.kind = ntPointer
+    typ.anonymousObjectPointer = not pointerType.findChildTag("objectty").cursorIsNil
   elif not objectType.cursorIsNil:
     typ.kind = ntObject
   elif not enumType.cursorIsNil:
@@ -1237,20 +1250,32 @@ proc readParamDefault(
     if not literal.cursorIsNil:
       param.defaultValue = $literal.intVal
 
-proc defaultRoutineOrigin(node: Cursor, context: NativeDefaultContext): string =
+proc defaultSymbol(node: Cursor): string =
   if node.kind == Symbol:
-    let symbol = node.symName
-    result = context.systemInstances.getOrDefault(symbol, symbol)
+    result = node.symName
   elif node.tagIs("sd"):
+    let symbol = node.findChildKind(SymbolDef)
+    if not symbol.cursorIsNil:
+      result = symbol.symName
+
+proc defaultRoutineOrigin(node: Cursor, context: NativeDefaultContext): string =
+  if node.tagIs("sd"):
     result = node.instantiatedFrom()
+  if result.len == 0:
+    let symbol = defaultSymbol(node)
+    result = context.systemInstances.getOrDefault(symbol, symbol)
 
 proc readDefaultExpr(
     value: Cursor, context: NativeDefaultContext, layouts: Table[string, AbiTypeEntry]
 ): NativeDefault =
   if not value.hasMore:
     return
-  if value.kind == Symbol:
-    let symbol = value.symName
+  if value.tagIs("nflags"):
+    var expression = value.childCursor()
+    expression.skip # Flags wrap symbols without an expression type slot.
+    return readDefaultExpr(expression, context, layouts)
+  if value.kind == Symbol or value.tagIs("sd"):
+    let symbol = defaultSymbol(value)
     let name = symbolBase(symbol)
     if symbolModule(symbol) == context.systemModule and name in ["true", "false"]:
       return NativeDefault(kind: ndLiteral, value: name)
@@ -1290,6 +1315,7 @@ proc readDefaultExpr(
     if not parts.hasMore or typeSymbol.len == 0:
       return
     var literal: string
+    var literal_kind = ndLiteral
     case parts.kind
     of IntLit:
       if typeOrdinal(typeSymbol) == ord(tyBool):
@@ -1306,15 +1332,17 @@ proc readDefaultExpr(
       literal = $ord(parts.charLit)
     of FloatLit:
       literal = case classify(parts.floatVal)
-        of fcNan: "system.NaN"
-        of fcInf: "system.Inf"
-        of fcNegInf: "system.NegInf"
+        of fcNan: "NaN"
+        of fcInf: "Inf"
+        of fcNegInf: "NegInf"
         else: $parts.floatVal
+      if classify(parts.floatVal) in {fcNan, fcInf, fcNegInf}:
+        literal_kind = ndSystem
     else:
       discard
     if literal.len > 0:
       result = NativeDefault(kind: ndCast, typeSymbol: typeSymbol,
-        children: @[NativeDefault(kind: ndLiteral, value: literal)])
+        children: @[NativeDefault(kind: literal_kind, value: literal)])
   of "bracket", "curly":
     let kind = if value.tagIs("bracket"): ndList else: ndSet
     result = NativeDefault(kind: kind)
@@ -1355,7 +1383,7 @@ proc readDefaultExpr(
   of "call", "command":
     if not parts.hasMore:
       return
-    let symbol = if parts.kind == Symbol: parts.symName else: ""
+    let symbol = defaultSymbol(parts)
     let origin = defaultRoutineOrigin(parts, context)
     let name = symbolBase(origin)
     parts.skip
@@ -1370,7 +1398,10 @@ proc readDefaultExpr(
           "uint32", "uint64", "float", "float32", "float64", "char", "bool"
         ]:
           return NativeDefault(
-            kind: ndLiteral, value: "system." & name & "(system." & typeName & ")"
+            kind: ndCall, children: @[
+              NativeDefault(kind: ndSystem, value: name),
+              NativeDefault(kind: ndSystem, value: typeName),
+            ]
           )
     let callee =
       if symbol in context.imports:
@@ -1400,6 +1431,7 @@ proc parseNativeProc(declaration: Cursor, abi: AbiProcEntry,
   result.name = symbolBase(abi.nifSymbol)
   result.nifSymbol = abi.nifSymbol
   result.cSymbol = abi.cSymbol
+  result.borrowedRoutine = abi.borrowedRoutine
   result.returnLowering = abi.returnLowering
   result.callConv = "nimcall"
   result.mayRaise = abi.mayRaise
@@ -1539,6 +1571,7 @@ proc applyLayout(typ: var NativeType, layouts: Table[string, AbiTypeEntry]): boo
     typ.arrayLength = declared.arrayLength
   if typ.kind != ntAlias:
     typ.elementTypeSymbol = declared.elementTypeSymbol
+  typ.varargsConverter = declared.varargsConverter
   if typ.kind == ntProc:
     typ.procInfo = declared.procInfo
   typ.record = recordLayout.record
@@ -1552,6 +1585,7 @@ proc typeFromLayout(layout: AbiTypeEntry): NativeType =
   result.baseTypeSymbol = layout.baseTypeSymbol
   result.indexTypeSymbol = layout.indexTypeSymbol
   result.elementTypeSymbol = layout.elementTypeSymbol
+  result.varargsConverter = layout.varargsConverter
   result.arrayLength = layout.arrayLength
   result.rangeLow = layout.rangeLow
   result.rangeHigh = layout.rangeHigh
@@ -1913,6 +1947,25 @@ proc collectReferencedLayoutDependencies(
     layout.record, layouts, requiredTypes, skipInternal, opaqueTypes
   )
 
+proc collectReferencedApiDependencies(
+    types: seq[NativeType], layouts: Table[string, AbiTypeEntry],
+    requiredTypes: var Table[string, bool],
+    skipInternal, opaqueTypes: Table[string, bool],
+) =
+  var previous_count = -1
+  while previous_count != requiredTypes.len:
+    previous_count = requiredTypes.len
+    for typ in types:
+      if typ.kind == ntImportedGeneric and typ.typeId in requiredTypes:
+        for argument in typ.genericArguments:
+          collectReferencedType(argument, layouts, requiredTypes, skipInternal, opaqueTypes)
+      elif typ.kind == ntAlias and not typ.imported and
+          (typ.typeId in requiredTypes or typ.nifSymbol in requiredTypes):
+        # Source aliases can reach types hidden by their compiler layout.
+        collectReferencedType(
+          typ.elementTypeSymbol, layouts, requiredTypes, skipInternal, opaqueTypes
+        )
+
 proc resolvedSemanticTypeSymbol(
     symbol: string,
     semanticTypeSymbols: Table[string, string],
@@ -1964,7 +2017,7 @@ proc addAbiModule(
     if not fileExists(normalized):
       fail("semantic BIF not found: " & normalized)
     seenPaths[normalized] = true
-    modules.add bif.load(normalized)
+    modules.add loadNativeBif(normalized)
 
 proc loadBifModules(
     bifPath: string, description: BifNativeDescription
@@ -2048,7 +2101,7 @@ proc bifNativeDescription(
     if source.normalizedAbsolutePath.pathIsWithin(root):
       result.applicationModules.add identity
 
-    var module = bif.load(path)
+    var module = loadNativeBif(path)
     var parameters: Table[string, Cursor]
     for symbol, _, declaration in module.declarations:
       if declaration.tagIs("sd") and not declaration.findChildTag("param").cursorIsNil:
@@ -2066,6 +2119,7 @@ proc bifNativeDescription(
 
   for symbol in routines:
     result.procs.add AbiProcEntry(
+      borrowedRoutine: symbol.borrowedRoutine,
       genericOrigin: symbol.genericOrigin,
       nifSymbol: symbol.nifSymbol,
       cSymbol: symbol.cSymbol,
@@ -2154,6 +2208,19 @@ proc applyTypeImports(
 
   for typeImport in typeImports:
     let selector = includeProc(typeImport.name, typeImport.source)
+    if typeImport.name == "*":
+      for typ in api.types.mitems:
+        if not typ.privateContractType and typ.kind != ntImportedGeneric and
+            selector.matchesNativeSource(
+              moduleSources.getOrDefault(symbolModule(typ.nifSymbol)), sourceRoot,
+              compilerPaths, typ.name):
+          typ.applyTypeImport(typeImport, layouts)
+      for typ in unmaterializedTypes.mitems:
+        if not typ.privateContractType and selector.matchesNativeSource(
+            moduleSources.getOrDefault(symbolModule(typ.nifSymbol)), sourceRoot,
+            compilerPaths, typ.name):
+          typ.applyTypeImport(typeImport, layouts)
+      continue
     var typeImport = typeImport
     let abiIndex = matchingType(api.types, selector)
     if abiIndex >= 0:
@@ -2195,20 +2262,26 @@ proc configuredGenericImports(
   for module in modules:
     sources[module.identity] = module.sourcePath
   let paths = nativeCompilerSearchPaths(nimcacheDir)
+  var realizedHeads: HashSet[string]
+  for layout in layouts.values:
+    realizedHeads.incl layout.genericTypeSymbol
   var imports_by_head: Table[string, NativeTypeImport]
   for item in imports:
     var matched = ""
     for type_id, symbol in heads:
-      if symbolBase(symbol) == item.name and
+      let name = symbolBase(symbol)
+      if (item.name == "*" and type_id in realizedHeads or name == item.name) and
           includeProc(item.name, item.source).matchesNativeSource(
-            sources[symbolModule(symbol)], sourceRoot, paths, item.name
+            sources[symbolModule(symbol)], sourceRoot, paths, name
           ):
-        if matched.len > 0 and matched != symbol:
+        if item.name != "*" and matched.len > 0 and matched != symbol:
           fail("native type import " & item.name &
             " matches more than one ABI type; specify its producer source")
         matched = symbol
-        imports_by_head[type_id] = item
-    if matched.len == 0:
+        var concreteImport = item
+        concreteImport.name = name
+        imports_by_head[type_id] = concreteImport
+    if matched.len == 0 or item.name == "*":
       result.add item
     else:
       for typ in concrete:
@@ -2253,6 +2326,17 @@ proc importedTypeSymbols(
     if layout.kind == "ref" and layout.elementTypeSymbol in result:
       result[layout.typeSymbol] = true
 
+proc collectImportedDefaultTypes(
+    expression: NativeDefault, imported: Table[string, bool],
+    required: var Table[string, bool],
+) =
+  if expression.isNil:
+    return
+  if expression.typeSymbol in imported:
+    required[expression.typeSymbol] = true
+  for child in expression.children:
+    collectImportedDefaultTypes(child, imported, required)
+
 func objectPayload(
     symbol: string, layouts: Table[string, AbiTypeEntry], requireRef = false
 ): string =
@@ -2295,6 +2379,10 @@ proc buildNativeApi(
   var description = sourceDescription
   result.libraryName = description.libraryName
   result.initSymbol = description.initSymbol
+
+  var module_sources: Table[string, string]
+  for module in description.modules:
+    module_sources[module.identity] = module.sourcePath
 
   var layouts: Table[string, AbiTypeEntry]
   var preferredTypeIndexes: Table[string, int]
@@ -2381,6 +2469,10 @@ proc buildNativeApi(
         if symbolModule(origin) == defaults.systemModule:
           defaults.systemInstances[nifSymbol] = origin
       let inspectDeclaration = visibility == ivExported or nifSymbol in contractTypeSymbols
+      if not declaration.findChildTag("enumfield").cursorIsNil:
+        let enumType = declaration.findChildKind(Symbol)
+        if not enumType.cursorIsNil:
+          defaults.enums[nifSymbol] = enumType.symName
       if inspectDeclaration:
         if not declaration.findChildTag("type").cursorIsNil and
             not declaration.findChildTag("type0").cursorIsNil:
@@ -2393,7 +2485,7 @@ proc buildNativeApi(
               if not type_id.cursorIsNil:
                 if moduleId in stdContainerModules:
                   std_container_symbols[type_id.symName] = nifSymbol
-                if is_generic:
+                if is_generic and visibility == ivExported:
                   generic_heads[type_id.symName] = nifSymbol
           collectStdContainers(
             declaration, stdContainerModules, layouts, importedGenericTypes,
@@ -2401,6 +2493,7 @@ proc buildNativeApi(
           )
           var typ: NativeType
           if parseNativeType(declaration, nifSymbol, typ):
+            typ.declaringSource = module_sources.getOrDefault(moduleId)
             typ.privateContractType = visibility != ivExported
             let typeKey = typ.nifSymbol & "\x1f" & typ.typeId
             if typeKey in seenSemanticTypes:
@@ -2469,7 +2562,29 @@ proc buildNativeApi(
       if base.kind == "ref" and base.elementTypeSymbol in layouts:
         base = layouts[base.elementTypeSymbol]
       typ.baseSemanticSymbol = base.semanticTypeSymbol
+  # A named ptr object is a handle, not a declaration of its anonymous
+  # payload. Prefer the original nominal type when consumers can import it.
+  let pointer_import_paths = nativeCompilerSearchPaths(nimcacheDir)
+  for typ in result.types.mitems:
+    if not typ.anonymousObjectPointer or typ.imported or typ.privateContractType or
+        typ.declaringSource.pathIsWithin(sourceRoot) or
+        result.types.anyIt(it.standIn and it.declaringSource == typ.declaringSource):
+      continue
+    var import_path = ""
+    var longest_root = 0
+    for root in pointer_import_paths:
+      if root.len > longest_root and typ.declaringSource.pathIsWithin(root):
+        import_path = relativePath(typ.declaringSource, root).replace('\\', '/')
+        import_path = import_path.changeFileExt("")
+        longest_root = root.len
+    if import_path.len > 0:
+      typ.applyTypeImport(importType(typ.name, import_path, exported = false), layouts)
+
   var opaqueTypes = importedTypeSymbols(result, layouts)
+  for typ in result.types:
+    if typ.anonymousObjectPointer:
+      opaqueTypes[typ.typeId] = true
+
   var selectedOpaqueTypes: Table[string, string]
   var hiddenOpaqueDependencies: Table[string, bool]
   var pointerSize = -1'i64
@@ -2814,11 +2929,12 @@ proc buildNativeApi(
     for config in defaultImports:
       let selector = includeProc(config.name, config.source)
       if selector.matchesNativeSource(module.sourcePath, sourceRoot, compilerPaths, config.name):
-        var source = bif.load(module.bifPath)
+        var source = loadNativeBif(module.bifPath)
         for symbol, visibility, declaration in source.declarations:
           if visibility == ivExported and symbolModule(symbol) == module.identity and
-              symbolBase(symbol) == config.name and declaration.tagIs("sd") and
-              ["const", "proc", "func", "converter"].anyIt(
+              (config.name == "*" or symbolBase(symbol) == config.name) and
+              declaration.tagIs("sd") and
+              ["const", "proc", "func", "converter", "method"].anyIt(
                 not declaration.findChildTag(it).cursorIsNil):
             let previous = defaults.imports.getOrDefault(symbol)
             if previous.len > 0 and previous != config.module:
@@ -2828,8 +2944,7 @@ proc buildNativeApi(
     for member in layout.enumValues:
       defaults.enums[member.nifSymbol] = layout.typeSymbol
   for item in description.procs:
-    if not item.mayRaise:
-      defaults.routines[item.nifSymbol] = true
+    defaults.routines[item.nifSymbol] = true
 
   # Stand-in field defaults are typed expressions like parameter defaults.
   for typ in result.types.mitems:
@@ -2847,6 +2962,7 @@ proc buildNativeApi(
     if declaration.cursorIsNil:
       fail("semantic declaration not found for " & nifSymbol)
     var routine = parseNativeProc(declaration, item, layouts, modules, addr defaults)
+    routine.declaringSource = module_sources.getOrDefault(symbolModule(item.nifSymbol))
     if declaration.findChildTag("td").cursorIsNil:
       readSharedProcDefaults(routine, modules, defaults, layouts)
     routine.returnTypeSymbol = item.resolvedReturnTypeSymbol
@@ -2971,22 +3087,25 @@ proc buildNativeApi(
   for symbol in signatureTypeSymbols.keys:
     requiredTypes[symbol] = true
 
-  var previousRequiredCount = -1
-  while previousRequiredCount != requiredTypes.len:
-    previousRequiredCount = requiredTypes.len
-    for typ in result.types:
-      if typ.kind == ntImportedGeneric and typ.typeId in requiredTypes:
-        for argument in typ.genericArguments:
-          collectReferencedType(
-            argument, layouts, requiredTypes, skipInternalTypes, opaqueTypes
-          )
-      elif typ.kind == ntAlias and not typ.imported and
-          (typ.typeId in requiredTypes or typ.nifSymbol in requiredTypes):
-        # Aliases may be reached through containers or other aliases. Their
-        # source target is required even when their compiler layout is opaque.
-        collectReferencedType(
-          typ.elementTypeSymbol, layouts, requiredTypes, skipInternalTypes, opaqueTypes
-        )
+  # A client routine's filled arguments can name an imported type that no
+  # exported signature uses. Keep its original declaration for the default.
+  var importedDefaultTypes = importedTypeSymbols(result, layouts)
+  for typ in unmaterializedTypes:
+    if typ.imported:
+      importedDefaultTypes[typ.typeId] = true
+      importedDefaultTypes[typ.nifSymbol] = true
+      for symbol in typ.equivalentTypeSymbols:
+        importedDefaultTypes[symbol] = true
+  for routine in result.procs:
+    for param in routine.params:
+      collectImportedDefaultTypes(param.defaultExpr, importedDefaultTypes, requiredTypes)
+  for typ in result.types:
+    for field in typ.standInDefaultExprs:
+      collectImportedDefaultTypes(field[1], importedDefaultTypes, requiredTypes)
+
+  collectReferencedApiDependencies(
+    result.types, layouts, requiredTypes, skipInternalTypes, opaqueTypes
+  )
 
   var semanticTypeSymbols: Table[string, string]
   for typ in result.types:
@@ -3057,6 +3176,41 @@ proc buildNativeApi(
     if required or (typ.imported and typ.exported and typ.typeId notin layouts):
       publicTypes.add typ
   result.types = publicTypes
+  proc requiredByRoutines(typ: NativeType): string =
+    # Compute provenance only on failure, following the same closure as emission.
+    var routines: seq[string]
+    for item in description.procs:
+      var dependencies: Table[string, bool]
+      collectReferencedType(
+        item.returnTypeSymbol, layouts, dependencies, skipInternalTypes, opaqueTypes
+      )
+      for param in item.params:
+        collectReferencedType(
+          param.typeSymbol, layouts, dependencies, skipInternalTypes, opaqueTypes
+        )
+      collectReferencedApiDependencies(
+        publicTypes, layouts, dependencies, skipInternalTypes, opaqueTypes
+      )
+      if typ.typeId notin dependencies and typ.nifSymbol notin dependencies and
+          not typ.equivalentTypeSymbols.anyIt(it in dependencies):
+        continue
+      let declaration = findSemanticDeclaration(modules, item.nifSymbol)
+      var kind = "proc"
+      for candidate in ["proc", "func", "method", "converter", "iterator"]:
+        if not declaration.findChildTag(candidate).cursorIsNil:
+          kind = candidate
+          break
+      var source = symbolModule(item.nifSymbol)
+      for module in description.modules:
+        if module.identity == source:
+          source = relativePath(
+            expandFilename(module.sourcePath), expandFilename(sourceRoot)
+          ).replace('\\', '/')
+          break
+      routines.add kind & " " & symbolBase(item.nifSymbol) & " (" & source & ")"
+    if routines.len > 0:
+      routines.sort()
+      result = " Required by " & routines.join(", ") & "."
   if opaqueRefPayloads.len > 0 or sharedRefPayloads.len > 0:
     for typ in publicTypes:
       if typ.opaque or typ.imported or typ.typeId in opaqueTypes:
@@ -3076,12 +3230,13 @@ proc buildNativeApi(
           fail(
             "concrete type " & name & " inherits from opaque " &
             symbolBase(opaqueRefPayloads[ancestor]) &
-            ". Select the derived reference in opaqueTypes."
+            ". Select the derived reference in opaqueTypes." & requiredByRoutines(typ)
           )
         if ancestor in sharedRefPayloads:
           fail("concrete type " & name & " inherits from shared " &
             symbolBase(sharedRefPayloads[ancestor].symbol) &
-            ". Select its original declaration in typeImports or its reference in opaqueTypes.")
+            ". Select its original declaration in typeImports or its reference in opaqueTypes." &
+            requiredByRoutines(typ))
   # Anonymous ref objects need the compiler's ``tyRef`` symbol mapped to
   # their payload declaration. Keep named ref objects as the canonical type;
   # mapping their ref symbol to a second declaration would replace that name.
@@ -3105,7 +3260,7 @@ proc buildNativeApi(
           typ.equivalentTypeSymbols.add layout.typeSymbol
 
 proc readModuleSource*(path: string): string =
-  var module = bif.load(path)
+  var module = loadNativeBif(path)
   var cursor = module.buf.beginRead()
   let sourceNode = cursor.findDescendantTag("modulesrc")
   let source = sourceNode.findChildKind(StrLit)
@@ -3124,7 +3279,9 @@ proc readBifNativeBindings*(
   let
     bifPath = findSemanticBif(nimcacheDir, sourcePath)
     initSymbol = nativeInitSymbol(libraryName, bifPath)
-    routineSymbols = publicRoutineSymbols(nimcacheDir, sourceRoot, exportConfig, sourcePath)
+    selectedRoutines = publicRoutineSymbols(
+      nimcacheDir, sourceRoot, exportConfig, sourcePath, includeBorrowed = true)
+    routineSymbols = selectedRoutines.filterIt(not it.borrowedRoutine)
     nativeHooks = nativeHookSymbols(nimcacheDir, sourceRoot)
   var allSymbols = routineSymbols
   var hookSymbolIndexes: seq[tuple[hookIndex: int, symbolIndex: int]]
@@ -3136,6 +3293,11 @@ proc readBifNativeBindings*(
       )
   let resolvedSymbols = resolveNativeSymbols(nimcacheDir, allSymbols)
   var routines = resolvedSymbols[0 ..< routineSymbols.len]
+  for routine in selectedRoutines:
+    if routine.borrowedRoutine:
+      var borrowed = routine
+      borrowed.mayRaise = false
+      routines.add borrowed
   var hooks = nativeHooks
   for (hookIndex, symbolIndex) in hookSymbolIndexes:
     hooks[hookIndex].cSymbol = resolvedSymbols[symbolIndex].cSymbol

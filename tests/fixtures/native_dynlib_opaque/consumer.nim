@@ -12,12 +12,17 @@ static:
     original[] = other[]
   )
   doAssert not declared(Control)
+  doAssert not declared(PrivateWidget)
+  doAssert not declared(privateWidget)
+  doAssert not declared(privateWidgets)
+  doAssert not declared(inspectPrivateWidget)
   doAssert binnyOpaqueBaseType(Button) is Widget
   doAssert not compiles(binnyOpaqueBaseType(Widget))
   doAssert not compiles(default(Widget).caption)
   doAssert not compiles(buttonLeaseLabel(default(Widget)))
 
 proc exercise() =
+  doAssert newInternalWidget().captionLength() == 17
   doAssert releasedCount() == 0
   block:
     var original = newRenderer()

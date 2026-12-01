@@ -33,6 +33,7 @@ block bif_config_accepts_export_config:
       includeProcs = [includeProc("public*")],
       typeImports = [importType("Rect", "bumpy")],
       opaqueTypes = [opaqueType("Renderer", "renderer.nim")],
+      excludeReturnTypes = [excludeReturnType("Call", "calls.nim")],
     )
     config = initBifNativeBindingsConfig(
       "src/producer.nim",
@@ -45,6 +46,7 @@ block bif_config_accepts_export_config:
   doAssert config.exportConfig.typeImports == exportConfig.typeImports
   doAssert config.exportConfig.typeImports[0].exported
   doAssert config.exportConfig.opaqueTypes == exportConfig.opaqueTypes
+  doAssert config.exportConfig.excludeReturnTypes == exportConfig.excludeReturnTypes
   doAssert config.exportConfig.requireMatches
 
 block native_export_config_can_forbid_exceptions:
@@ -87,6 +89,7 @@ block native_export_config_loads_json:
     {"source": "producer*.nim", "name": "ignored*"},
     {"name": "foo=", "paramTypes": []}
   ],
+  "excludeReturnTypes": [{"source": "$pkg/dsl/calls.nim", "name": "Call"}],
   "typeImports": [
     {"name": "Rect", "module": "bumpy", "export": false, "source": "../bumpy.nim"}
   ],
@@ -103,6 +106,7 @@ block native_export_config_loads_json:
   doAssert config.includeTemplates == @[includeTemplate("withFrame", "drawing.nim")]
   doAssert config.includeProcs.len == 2
   doAssert config.excludeProcs.len == 2
+  doAssert config.excludeReturnTypes == @[excludeReturnType("Call", "$pkg/dsl/calls.nim")]
   doAssert not config.requireMatches
   doAssert config.includeProcs[0].matches("bindings/producer.nim", "render")
   doAssert config.includeProcs[0].paramTypes.isNone
@@ -125,6 +129,20 @@ block native_export_config_rejects_malformed_parameter_types:
     writeFile(configPath, """{"includeProcs":[{"name":"render","paramTypes":""" & value & "}]}")
     doAssertRaises NativeExportConfigError:
       discard loadNativeExportConfig(configPath)
+
+block native_export_config_rejects_malformed_return_types:
+  let (file, path) = createTempFile("binny-return-type-selector-", ".json")
+  file.close()
+  defer: removeFile(path)
+  for payload in ["null", "[1]", "[{}]", "[{\"name\":1}]",
+      "[{\"name\":\"Call\",\"source\":1}]",
+      "[{\"name\":\"Call\",\"typeArgs\":[]}]", "[{\"name\":\"*\"}]"]:
+    writeFile(path, "{\"excludeReturnTypes\":" & payload & "}")
+    doAssertRaises NativeExportConfigError:
+      discard loadNativeExportConfig(path)
+  for name in ["", "*", "a.Call", "`Call`"]:
+    doAssertRaises NativeExportConfigError:
+      discard initNativeExportConfig(excludeReturnTypes = [excludeReturnType(name)])
 
 block template_selectors_reject_unsupported_signature_filters:
   let (file, path) = createTempFile("binny-template-selector-", ".json")
@@ -167,6 +185,30 @@ block native_export_config_rejects_invalid_type_imports:
     discard initNativeExportConfig(typeImports = [importType("Rect", "bumpy; discard")])
   doAssertRaises NativeExportConfigError:
     discard initNativeExportConfig(typeImports = [importType("Rect", "bumpy", source = "/bad")])
+
+block native_module_import_globs:
+  let config = initNativeExportConfig(
+    typeImports = [importType("*", "values", exported = false, source = "$pkg/values.nim")],
+    defaultImports = [importDefault("*", "$pkg/values.nim", "values")],
+  )
+  doAssert not config.typeImports[0].exported
+  for name in ["Some*", "*Value"]:
+    doAssertRaises NativeExportConfigError:
+      discard initNativeExportConfig(typeImports = [importType(name, "values", source = "values.nim")])
+    doAssertRaises NativeExportConfigError:
+      discard initNativeExportConfig(defaultImports = [importDefault(name, "values.nim", "values")])
+  doAssertRaises NativeExportConfigError:
+    discard initNativeExportConfig(typeImports = [importType("*", "values")])
+  doAssertRaises NativeExportConfigError:
+    discard initNativeExportConfig(typeImports = [importType("*", "", source = "values.nim")])
+  doAssertRaises NativeExportConfigError:
+    discard initNativeExportConfig(defaultImports = [importDefault("*", "", "values")])
+  doAssertRaises NativeExportConfigError:
+    discard initNativeExportConfig(defaultImports = [importDefault("*", "values.nim", "")])
+  for standIn in [false, true]:
+    doAssertRaises NativeExportConfigError:
+      discard initNativeExportConfig(typeImports = [
+        importType("*", "values", source = "values.nim", subclassable = true, standIn = standIn)])
 
 block native_export_config_rejects_backticks:
   doAssertRaises NativeExportConfigError:
@@ -227,6 +269,39 @@ block generated_module_wraps_raising_exports:
   doAssert "result = binnyNativeProc1()" in generated
   doAssert "binnyCheckPendingException()" in generated
   doAssert "recompile with --exceptions:goto" in generated
+
+block rendering_errors_identify_requiring_routine:
+  for return_type in [false, true]:
+    var routine = NativeProc(name: "useHandle", cSymbol: "use_handle",
+      declaringSource: "/producer/handles.nim")
+    if return_type:
+      routine.returnTypeSymbol = "`t17.missing"
+    else:
+      routine.params = @[NativeParam(name: "handle", typeSymbol: "`t17.missing")]
+    try:
+      discard generateNativeModule(NativeApi(libraryName: "libsample.so",
+        initSymbol: "NimMain", procs: @[routine]))
+      doAssert false, "expected an unsupported signature type"
+    except NativeArtifactError as error:
+      doAssert "unsupported native ABI type symbol: `t17.missing" in error.msg
+      doAssert "routine useHandle (/producer/handles.nim)" in error.msg
+
+block rendering_errors_identify_requiring_field:
+  let field = NativeRecordPart(kind: nrField,
+    field: NativeField(name: "layer", typeSymbol: "`t17.missing"))
+  let typ = NativeType(name: "LayerHandle", nifSymbol: "LayerHandle.module",
+    typeId: "`t17.handle", kind: ntObject, record: @[field],
+    declaringSource: "/producer/handles.nim")
+  try:
+    discard generateNativeModule(NativeApi(libraryName: "libsample.so",
+      initSymbol: "NimMain", types: @[typ], procs: @[
+        NativeProc(name: "useLayer", declaringSource: "/producer/api.nim",
+          params: @[NativeParam(name: "value", typeSymbol: typ.typeId)])]))
+    doAssert false, "expected an unsupported field type"
+  except NativeArtifactError as error:
+    doAssert "field layer" in error.msg
+    doAssert "type LayerHandle (/producer/handles.nim)" in error.msg
+    doAssert "routine useLayer (/producer/api.nim)" in error.msg
 
 block generated_module_preserves_nil_type:
   let api = NativeApi(

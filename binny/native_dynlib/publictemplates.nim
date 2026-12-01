@@ -209,14 +209,15 @@ proc sharedImport(source, sourceRoot, libraryRoot, name: string, isType: bool,
     compilerPaths: seq[string], config: NativeExportConfig): string =
   if isType:
     for item in config.typeImports:
-      if item.name == name and ((item.source.len > 0 and
+      if (item.name == name or item.name == "*") and ((item.source.len > 0 and
           includeProc(name, item.source).matchesNativeSource(
             source, sourceRoot, compilerPaths, name)) or
           (item.source.len == 0 and source.splitFile.name == item.module.extractFilename)):
         return item.module
   else:
     for item in config.defaultImports:
-      if item.name == name and includeProc(name, item.source).matchesNativeSource(
+      if (item.name == name or item.name == "*") and
+          includeProc(name, item.source).matchesNativeSource(
           source, sourceRoot, compilerPaths, name):
         return item.module
   result = standardImport(source, libraryRoot)
@@ -261,7 +262,7 @@ proc renderProjectedTemplate*(evidence: TemplateEvidence, sourceRoot: string,
     if id notin modules:
       return
     if id notin moduleCache:
-      moduleCache[id] = bif.load(modules[id].bifPath)
+      moduleCache[id] = loadNativeBif(modules[id].bifPath)
     for name, visibility, declaration in moduleCache[id].declarations:
       if name == symbol and declaration.tagIs("sd"):
         return declarationEvidence(declaration, visibility == ivExported)
@@ -304,7 +305,7 @@ proc renderProjectedTemplate*(evidence: TemplateEvidence, sourceRoot: string,
         result.typeSymbols.addUnique symbol
       else:
         if symbol.semanticModule notin moduleCache:
-          moduleCache[symbol.semanticModule] = bif.load(modules[symbol.semanticModule].bifPath)
+          moduleCache[symbol.semanticModule] = loadNativeBif(modules[symbol.semanticModule].bifPath)
         for declarationName, visibility, declaration in moduleCache[symbol.semanticModule].declarations:
           if visibility == ivExported and declaration.tagIs("sd"):
             let evidence = declarationEvidence(declaration, true)

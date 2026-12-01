@@ -1,5 +1,17 @@
 import std/assertions
 import exceptions_abi
+import portable/handles
+
+block borrowed_operators:
+  doAssert BorrowedIndex(2) == BorrowedIndex(2)
+  doAssert not (BorrowedIndex(2) == BorrowedIndex(3))
+  doAssert $(BorrowedIndex(2) + BorrowedIndex(3)) == "5"
+  doAssert LocalIndex(4) == LocalIndex(4)
+  doAssert $(LocalIndex(4) + LocalIndex(5)) == "9"
+  doAssert ExternalValue(amount: 2) == ExternalValue(amount: 2)
+  doAssert producerOnly(5) == 105
+  doAssert RangeIndex(6) == RangeIndex(6)
+  doAssert $RangeIndex(6) == "6"
 
 doAssert doubleValue(21) == 42
 doAssert maybeText(false) == "text ok"
@@ -25,6 +37,19 @@ block raising_imported_default:
     doAssert error.msg == "250 42"
   doAssert caught
 
+block raising_library_default:
+  doAssert positionValue() == 42
+  doAssert positionValue(7) == 7
+  doAssert defaultPosition("overload") == "overload"
+  var caught = false
+  try:
+    discard failingPosition()
+  except ValueError as error:
+    caught = true
+    doAssert error.msg == "default failed"
+  doAssert caught
+  doAssert positionValue() == 42
+
 block managed_result_failure:
   doAssertRaises ValueError:
     discard maybeText(true)
@@ -48,6 +73,31 @@ block raising_varargs:
   doAssert sumPositive(ExternalValue(amount: 2), ExternalValue(amount: 3)) == 5
   doAssertRaises ValueError:
     discard sumPositive(ExternalValue(amount: -1))
+
+block bool_defaults:
+  doAssert flagText() == "fkBold true false"
+  doAssert flagText(fkPlain, false, true) == "fkPlain false true"
+
+block converted_varargs:
+  # The bindings keep each conversion routine, which runs at the call site.
+  doAssert sumPositive(2, ExternalValue(amount: 3), 4) == 9
+  doAssertRaises ValueError:
+    discard sumPositive(-1)
+  doAssert joinTexts(1, "a", true) == "1atrue"
+
+block wildcard_generic_instance:
+  doAssert firstValue([6, 7]) == 6
+
+block same_position_generic_overloads:
+  doAssert sharedValue(5) == 15
+  doAssert sharedValue(@[6]) == 26
+  doAssert sharedValue([7], 30) == 37
+  var value = 8.0
+  doAssert sharedValue(addr value) == 48
+
+block cross_module_inline_instances:
+  doAssert inlineDirect(20) == 21
+  doAssert inlineIncluded(20) == 22
 
 block inferred_effect:
   try:
@@ -90,3 +140,16 @@ block repeated_failures:
       doAssert error.msg == "failure " & $index
 
 doAssert doubleValue(5) == 10
+
+block named_pointer_object:
+  var payload: typeof(default(ExternalHandle)[])
+  payload.marker = 17
+  payload.token = 25
+  let handle: ExternalHandle = handleValue(addr payload)
+  doAssert handle == addr payload
+  doAssert handleMarker(handle) == 42
+  doAssert handleValue(nil) == nil
+  doAssert localHandleValue(nil) == nil
+  static:
+    doAssert sizeof(LocalHandle) == sizeof(pointer)
+    doAssert not compiles(default(LocalHandle)[].token)

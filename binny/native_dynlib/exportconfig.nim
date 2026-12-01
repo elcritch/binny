@@ -23,7 +23,8 @@ type
 
   NativeTypeImport* = object
     ## Reuses a type declared by an imported Nim module. ``name`` is the
-    ## unqualified ABI type name and ``module`` is its Nim import path.
+    ## unqualified ABI type name, or ``*`` for public types owned by ``source``.
+    ## ``module`` is the consumer's Nim import path.
     name*: string
     module*: string
     source*: string ## Optional producer or ``$pkg/`` ownership selector, with ``*`` globs.
@@ -45,7 +46,8 @@ type
 
   NativeDefaultImport* = object
     ## Allows a public constant or routine used in a default to be referenced
-    ## from a client-safe module. Selects its original source and Nim name.
+    ## from a client-safe module. Selects its original source and Nim name,
+    ## or ``*`` for all public constants and routines declared there.
     name*, source*, module*: string
 
   NativeBindingModule* = object
@@ -59,6 +61,11 @@ type
     ## bindingModule applies across the generated public interfaces.
     name*, source*, bindingModule*: string
 
+  NativeReturnTypeSelector* = object
+    ## Named return type to omit from broad routine selections, including
+    ## instances of a generic type. ``source`` accepts the usual source globs.
+    name*, source*: string
+
   NativeExportConfig* = object
     bindingModules*: seq[NativeBindingModule]
     excludeDeclarations*: seq[NativeDeclarationSelector]
@@ -70,6 +77,9 @@ type
     includeIterators*: seq[NativeProcSelector]
     ## Public procedures removed from the native export surface.
     excludeProcs*: seq[NativeProcSelector]
+    excludeReturnTypes*: seq[NativeReturnTypeSelector]
+      ## Skip matching return types for name globs without signature filters.
+      ## Explicit routine selections report an exclusion error.
     ## Raise an error when an inclusion or exclusion matches no public procedure.
     requireMatches*: bool
     ## Types that generated bindings should import instead of redeclaring.
@@ -129,10 +139,12 @@ func importType*(name, module: string, exported = true, source = "",
     subclassable = false, standIn = false): NativeTypeImport =
   ## Selects a generated type to reuse from an imported Nim module.
   ## Set ``exported`` to false to keep it private to the generated module.
-  ## An empty ``module`` is inferred from ``source``.
+  ## An empty ``module`` is inferred from ``source`` for exact type names.
+  ## A ``*`` selection requires both ``module`` and ``source``.
   NativeTypeImport(
     name: name,
-    module: (if module.len > 0: module else: moduleFromSource(source)).replace('\\', '/'),
+    module: (if module.len > 0 or name == "*": module
+             else: moduleFromSource(source)).replace('\\', '/'),
     exported: exported, source: source.replace('\\', '/'),
     subclassable: subclassable or standIn, standIn: standIn,
   )
@@ -155,6 +167,10 @@ func excludeDeclaration*(name: string, source = "", bindingModule = ""):
     name: name, source: source.replace('\\', '/'), bindingModule: bindingModule
   )
 
+func excludeReturnType*(name: string, source = ""): NativeReturnTypeSelector =
+  ## Excludes a named return type (all instances when generic) from name globs.
+  NativeReturnTypeSelector(name: name, source: source.replace('\\', '/'))
+
 proc validateSelector(selector: NativeProcSelector, description: string) =
   if selector.name.len == 0:
     fail(description & " has an empty procedure name")
@@ -175,6 +191,13 @@ proc validateTypeImport(typeImport: NativeTypeImport, description: string) =
     fail(description & " has an empty type name")
   if '`' in typeImport.name or '.' in typeImport.name or '/' in typeImport.name:
     fail(description & " names must be unqualified and omit backticks: " & typeImport.name)
+  if '*' in typeImport.name and typeImport.name != "*":
+    fail(description & " name must be exact or *: " & typeImport.name)
+  if typeImport.name == "*":
+    if typeImport.source.len == 0 or typeImport.module.len == 0:
+      fail(description & " module glob requires a module and declaring source")
+    if typeImport.standIn or typeImport.subclassable:
+      fail(description & " module glob cannot select stand-in or subclassable types")
   if typeImport.module.len == 0 and not typeImport.standIn:
     fail(description & " has an empty module name; give a module or a .nim source it can be inferred from")
   if typeImport.standIn and typeImport.source.len == 0:
@@ -218,6 +241,10 @@ proc validateNativeExportConfig*(config: NativeExportConfig) =
     selector.validateSelector("native export exclusion")
   for selector in config.includeProcs:
     selector.validateSelector("native export inclusion")
+  for selector in config.excludeReturnTypes:
+    if selector.name.len == 0 or not selector.name.allCharsInSet(IdentChars) or
+        selector.name[0] notin Letters + {'_'} or selector.source.isAbsolute:
+      fail("invalid native return type exclusion: " & selector.name)
   for (kind, selectors) in [("template", config.includeTemplates), ("iterator", config.includeIterators)]:
     for selector in selectors:
       let description = "native " & kind & " inclusion"
@@ -234,8 +261,8 @@ proc validateNativeExportConfig*(config: NativeExportConfig) =
     let description = "native default import[" & $index & "]"
     importType(defaultImport.name, defaultImport.module, source = defaultImport.source).
       validateTypeImport(description)
-    if defaultImport.source.len == 0 or '*' in defaultImport.name:
-      fail(description & " requires a source and an exact symbol name")
+    if defaultImport.source.len == 0 or defaultImport.module.len == 0:
+      fail(description & " requires a source and module")
   for opaque in config.opaqueTypes:
     if opaque.name.len == 0 or '`' in opaque.name or '*' in opaque.name or
         '.' in opaque.name or '/' in opaque.name or opaque.source.isAbsolute:
@@ -253,6 +280,7 @@ proc initNativeExportConfig*(
     excludeDeclarations: openArray[NativeDeclarationSelector] = [],
     includeTemplates: openArray[NativeProcSelector] = [],
     includeIterators: openArray[NativeProcSelector] = [],
+    excludeReturnTypes: openArray[NativeReturnTypeSelector] = [],
 ): NativeExportConfig =
   ## Creates a validated native export configuration.
   result.bindingModules = @bindingModules
@@ -261,6 +289,7 @@ proc initNativeExportConfig*(
   result.includeProcs = @includeProcs
   result.includeTemplates = @includeTemplates
   result.includeIterators = @includeIterators
+  result.excludeReturnTypes = @excludeReturnTypes
   result.requireMatches = requireMatches
   result.typeImports = @typeImports
   result.defaultImports = @defaultImports
@@ -389,7 +418,8 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
   root.requireObject("native export config")
   root.rejectUnknownFields(
     ["includeProcs", "excludeProcs", "requireMatches", "typeImports", "opaqueTypes",
-      "bindingModules", "defaultImports", "excludeDeclarations", "includeTemplates", "includeIterators", "clientSources"],
+      "bindingModules", "defaultImports", "excludeDeclarations", "includeTemplates", "includeIterators", "clientSources",
+      "excludeReturnTypes"],
     "native export config",
   )
 
@@ -400,6 +430,21 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
     requireMatches = root["requireMatches"].getBool
 
   var declarationSelectors: seq[NativeDeclarationSelector]
+  var returnTypeSelectors: seq[NativeReturnTypeSelector]
+  if root.hasKey("excludeReturnTypes"):
+    let items = root["excludeReturnTypes"]
+    if items.kind != JArray:
+      fail("native export config excludeReturnTypes must be an array")
+    for item in items:
+      let description = "excludeReturnTypes[" & $returnTypeSelectors.len & "]"
+      item.requireObject(description)
+      item.rejectUnknownFields(["name", "source"], description)
+      if not item.hasKey("name") or item["name"].kind != JString:
+        fail(description & ".name must be a string")
+      if item.hasKey("source") and item["source"].kind != JString:
+        fail(description & ".source must be a string")
+      returnTypeSelectors.add excludeReturnType(
+        item["name"].getStr, item.getOrDefault("source").getStr)
   if root.hasKey("excludeDeclarations"):
     let items = root["excludeDeclarations"]
     if items.kind != JArray:
@@ -487,5 +532,6 @@ proc loadNativeExportConfig*(path: string): NativeExportConfig =
     typeImports, opaqueTypes,
     bindingModules = bindingModules, defaultImports = defaultImports,
     excludeDeclarations = declarationSelectors, includeTemplates = root.parseSelectors("includeTemplates"),
-    includeIterators = root.parseSelectors("includeIterators")
+    includeIterators = root.parseSelectors("includeIterators"),
+    excludeReturnTypes = returnTypeSelectors,
   )

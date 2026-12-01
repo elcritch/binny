@@ -1,8 +1,16 @@
 ## As merenda's animations.nim: an opaque base with public subclasses and a
 ## generic value animation exported through a named specialization.
-import agents
+import agents, stylevalues
 
 type
+  ModifierKey* {.size: 1.} = enum
+    shift
+    system
+    system_Binny
+    binny_Runtime
+    binny_Import0
+    routines0
+
   AnimationBase* = ref object of DynamicAgent
     xDuration*: float
     running: bool
@@ -22,7 +30,7 @@ type
   DelayedAnimation* = ref object of TimedAnimation
   UnusedAnimation* = ref object of Animation
 
-proc newPauseAnimation*(duration: float): PauseAnimation =
+proc newPauseAnimation*(duration = defaultDuration()): PauseAnimation =
   PauseAnimation(xDuration: duration)
 
 proc newDelayedAnimation*(): Animation =
@@ -48,3 +56,18 @@ proc zeroOf*[T](kind: typedesc[T]): T =
 
 proc zeroAlpha*(): float32 =
   zeroOf(float32)
+
+proc modifierKey*(animation: Animation, key = ModifierKey.system): ModifierKey =
+  doAssert not animation.isNil
+  key
+
+proc chroma*(key: ModifierKey): ModifierKey =
+  key
+
+proc missingAnimation*(animation: Animation = nil): bool =
+  animation.isNil
+
+proc defaultSentinels*(limit = high(int), ceiling = Inf, floor = NegInf,
+    missing = NaN, label = "system.NaN"): bool =
+  limit == high(int) and ceiling == Inf and floor == NegInf and
+    missing != missing and label == "system.NaN"

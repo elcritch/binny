@@ -177,6 +177,7 @@ Everything below lives in the JSON file passed as `exportConfigPath`.
 | Key | Purpose |
 | --- | --- |
 | `includeProcs`, `excludeProcs` | Select public procedures. |
+| `excludeReturnTypes` | Skip named return types in broad procedure selections. |
 | `requireMatches` | Fail on selectors that match nothing (on by default). |
 | `typeImports` | Reuse types from modules consumers compile, or make bases subclassable. |
 | `opaqueTypes` | Keep records private behind handles. |
@@ -188,6 +189,14 @@ Everything below lives in the JSON file passed as `exportConfigPath`.
 ### Choose what to export
 
 Every public procedure becomes an export unless `includeProcs` narrows the set.
+
+Borrowed procedures backed by Nim's implicit system routines become local
+`{.borrow.}` declarations in the bindings when their signature types are public
+and concrete. This includes distinct-type operators such as `==`, `$`, and `+`,
+using either generated types or `typeImports`; they need no dylib symbol.
+Borrowing that needs private or opaque types, or a target outside the implicit
+system scope, is skipped by name wildcards and rejected for explicit selections.
+
 `excludeProcs` removes entries:
 
 ```json
@@ -204,6 +213,28 @@ selects one overload and `typeArgs` selects a generic instance; spell named
 types as `source.nim:Type`. Generic routines are exported through the instances
 the producer realizes. Instances with a `typedesc` parameter stay in the
 library, because that parameter exists only at compile time.
+Name globs without `typeArgs` or `paramTypes` skip generic instances whose type
+arguments cannot be named publicly; explicit selections still report an error.
+
+`excludeReturnTypes` skips routines returning a named type, including every
+instance of a generic type. This is useful for DSL-generated routines whose
+client declarations are already projected through `bindingModules`. For example,
+Sigils consumes `{.signal.}` during expansion, so filter its generated call type:
+
+```json
+{
+  "excludeReturnTypes": [
+    {"source": "$pkg/sigils/agents.nim", "name": "SigilLocalCall"}
+  ]
+}
+```
+
+Each entry requires an exact, unqualified type `name`; optional `source` uses the
+same path rules and globs as procedure selectors. Aliases are followed, but type
+arguments and record fields are not searched. This applies to name globs without
+`typeArgs`/`paramTypes`, and to the default selection of all procedures. An explicit
+selection of a matching routine reports an `excludeReturnTypes` error; remove the
+type exclusion to attempt a native export. Unused return-type filters are allowed.
 
 ### Share types with consumers
 
@@ -222,6 +253,25 @@ instead of redeclaring it. Binny checks that the layouts match.
 `module` is the consumer's import path. Leave it out when it follows from a
 `$pkg/` or plain relative `source`. Set `"export": false` to keep an import
 private to the bindings.
+
+For a whole value module, use `"name": "*"` with both `source` and `module`:
+
+```json
+{
+  "typeImports": [
+    {"name": "*", "source": "core/types.nim", "module": "mylib/core/types"}
+  ],
+  "defaultImports": [
+    {"name": "*", "source": "themes/stylevalues.nim", "module": "mylib/themes/stylevalues"}
+  ]
+}
+```
+
+The glob reuses public types declared in that source and allows public routines
+and constants from it in defaults, as needed by the bindings. Source selectors
+also accept `$pkg/` paths and globs. Type imports re-export each needed type by
+default; `"export": false` keeps them private. Default imports do not re-export
+the module. Use exact type names for `standIn` and `subclassable` selections.
 
 ### Subclass library classes
 
@@ -368,8 +418,10 @@ declarations have private prerequisites.
 
 Generated procedures and iterators keep portable defaults such as numbers,
 strings, `nil`, empty arrays and sequences, empty object constructors, enum
-members, sets and conversions. A default can call a selected non-raising
-library procedure, and Binny binds the exact overload.
+members, sets and conversions. A default can call a selected library procedure,
+and Binny binds the exact overload and checks bridged exceptions when needed.
+Calls with the callee's own defaults keep the compiler-filled arguments when
+every argument can be rendered; otherwise the enclosing default is omitted.
 When a default names a constant or function from a module consumers can
 compile, allow it with `defaultImports`:
 

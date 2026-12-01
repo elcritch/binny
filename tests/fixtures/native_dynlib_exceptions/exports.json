@@ -1,6 +1,7 @@
 {
   "includeProcs": [
     {"source": "producer.nim", "name": "*"},
+    {"source": "inline_generics.nim", "name": "*"},
     {"source": "$pkg/portable/math.nim", "name": "externalDouble"},
     {
       "source": "$pkg/portable/math.nim",
@@ -9,6 +10,7 @@
     }
   ],
   "typeImports": [
+    {"name": "BorrowedIndex", "module": "portable/types", "source": "$pkg/portable/types.nim"},
     {"name": "Duration", "module": "std/times"},
     {
       "name": "ExternalValue",
@@ -19,5 +21,6 @@
   "defaultImports": [
     {"name": "initDuration", "source": "$pkg/times.nim", "module": "std/times"}
   ],
+  "excludeReturnTypes": [{"source": "producer.nim", "name": "GeneratedCall"}],
   "requireMatches": true
 }

@@ -9,6 +9,10 @@ method number(x: ConsumerChild): int {.raises: [].} =
   2
 
 proc exercise() =
+  doAssert callNumber(makeContentView()) == 81
+  static:
+    doAssert not declared(PrivateContentView)
+    doAssert not declared(contentView)
   var baseCount, childCount: int
   block:
     var prod = make(addr baseCount, addr childCount)
