@@ -82,7 +82,8 @@ proc expressible(api: NativeApi, symbol: string, visiting: var HashSet[string]):
   let index = api.findType(symbol)
   if index < 0: return false
   let typ = api.types[index]
-  if typ.imported: return true
+  # The import supplies a generic head. Its arguments still need visible types.
+  if typ.imported and typ.kind != ntImportedGeneric: return true
   visiting.incl symbol
   case typ.kind
   of ntSequence, ntSet, ntPointer, ntRef, ntUncheckedArray:
@@ -109,7 +110,7 @@ proc referencedModules(api: NativeApi, symbol: string, modules: var HashSet[stri
   let typ = api.types[index]
   if typ.importModule.len > 0:
     modules.incl typ.importModule
-  if typ.imported: return
+  if typ.imported and typ.kind != ntImportedGeneric: return
   for child in [typ.elementTypeSymbol, typ.indexTypeSymbol]:
     if child.len > 0: api.referencedModules(child, modules, visiting)
   for argument in typ.genericArguments:
@@ -333,7 +334,7 @@ proc collectFieldEnums(api: NativeApi, symbol: string, found: var seq[int],
   let index = api.findType(symbol)
   if index < 0: return
   let typ = api.types[index]
-  if typ.imported or builtinTypeId(typ.typeId).len > 0: return
+  if (typ.imported and typ.kind != ntImportedGeneric) or builtinTypeId(typ.typeId).len > 0: return
   if typ.kind == ntEnum:
     if not typ.privateContractType and index notin found: found.add index
     return

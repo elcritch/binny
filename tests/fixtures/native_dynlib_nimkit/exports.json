@@ -34,6 +34,7 @@
     }
   ],
   "typeImports": [
+    {"name": "Selection", "source": "$pkg/agents.nim", "module": "agents", "export": false},
     {
       "name": "DynamicAgent",
       "source": "$pkg/agents.nim",

@@ -50,6 +50,10 @@ block table_defaults:
   doAssert table.xOptions == {tvoPointerRowHighlights, tvoFocusedRowHighlight}
   doAssert table.xHighlightedIndex == -1
   doAssert table.xTableRole == srTableView and table.xItemRole == srRowItem
+  table.xSelected.value = newButton("Selected")
+  doAssert table.xSelected.value.xTitle == "Selected"
+  table.xOrder.value = byDate
+  doAssert table.xOrder.value == byDate
   doAssert table.xEnabled
   doAssert table.xDuration == 0.5
   doAssert table.xCeiling == Inf
