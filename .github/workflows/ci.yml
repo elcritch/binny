@@ -38,6 +38,9 @@ jobs:
       - name: Test native binding generation
         run: nim c -r tests/tnative_dynlib.nim
 
+      - name: Test NimKit stand-in fields and defaults
+        run: nim c -r tests/tnative_dynlib_nimkit.nim
+
       - name: Test imported native types
         run: nim c -r tests/tnative_dynlib_imported_types.nim
 

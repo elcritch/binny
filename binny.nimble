@@ -1,4 +1,4 @@
-version = "0.14.0"
+version = "0.14.1"
 author = "Jaremy Creechley"
 description = "Build native Nim dynamic libraries and strongly typed bindings without C export shims"
 license = "MIT"
@@ -10,3 +10,4 @@ feature "reference":
 
 feature "test":
   requires "bumpy >= 1.1.3"
+  requires "chroma"

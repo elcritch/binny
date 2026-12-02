@@ -1,7 +1,10 @@
 import std/tables
 import bumpy
-import stylevalues, tablebasics, controls, viewbase, buttons
+import agents, stylevalues, tablebasics, controls, viewbase, buttons
 export tablebasics
+
+type TableOrder* = enum
+  byName, byDate
 
 type TableView* = ref object of Control
   xOptions*: set[TableViewOption] = {
@@ -11,6 +14,8 @@ type TableView* = ref object of Control
   xTableRole*: StyleRole = srTableView
   xItemRole*: StyleRole = srRowItem
   xRowCount*: int
+  xSelected*: Selection[Button]
+  xOrder*: Selection[TableOrder]
   xDuration*: float = defaultDuration()
   xCeiling*: float = Inf
   xPresentedRowIdentifiers*: seq[string]

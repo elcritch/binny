@@ -3,6 +3,9 @@
 import std/tables
 
 type
+  Selection*[T] = object
+    value*: T
+
   Agent* = ref object of RootObj
   AgentMethod* = proc(agent: DynamicAgent): string {.nimcall.}
   DynamicAgent* = ref object of Agent
