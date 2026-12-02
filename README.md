@@ -170,6 +170,53 @@ from Atlas, Nimble, a checkout or `--path`. Binny uses `nim c` by default. The
 incremental backend (`backend = "ic"`) supports plain exports but not opaque or
 subclassable types.
 
+## Calling a Nim 2 library from Nimony
+
+Import `binny/nimony_bindings` in the Nim 2 producer and select the procedures
+and functions to expose. The generator writes a Nimony module and adds the
+matching C exports to the shared library.
+
+```nim
+import binny/nimony_bindings
+
+proc square(x: int32): int32 =
+  x * x
+
+generateNimonyBindings("generated/squares.nim", "./libsquares.so", "squares", square)
+```
+
+On Linux or FreeBSD, with the module above saved as `producer.nim`:
+
+```sh
+mkdir -p generated
+nim c --app:lib --mm:arc --nimMainPrefix:squares_ --out:libsquares.so producer.nim
+```
+
+Compile the consumer with `nimony c --path:generated consumer.nim` and import
+`squares` in the consumer. The embedded library path is passed to Nimony's
+dynamic loader. With this relative path, launch the consumer from the build
+directory. Keep the generated module and library from the same build.
+
+The generator accepts integers, floats, booleans, numeric distinct types, and
+named objects and refs. Nimony owns move-only handles for objects and refs.
+The producer owns their allocation, fields, and destruction. A `var` object
+parameter mutates the object behind its handle. Producer exceptions become
+`ref BinnyError` in Nimony, with the producer's error message. Use a uniquely
+named Nim 2 adapter procedure when selecting an overload or exposing an API
+with strings, sequences, callbacks, or other unsupported signatures.
+
+The FigDraw render-tree example was tested with Nim 2.4.2 and Nimony 0.6.4.
+It builds FigDraw and the generated exports into a shared library, then runs a
+Nimony consumer that creates a root and a child and checks the tree.
+
+```sh
+(cd /path/to/figdraw && atlas install)
+examples/figdraw_nimony/run.sh /path/to/figdraw
+```
+
+Set `NIM` and `NIMONY` to select compiler executables. The example writes its
+library, bindings, and executable under the FigDraw checkout's `.nimcache/`.
+
 ## The export configuration
 
 Everything below lives in the JSON file passed as `exportConfigPath`.
