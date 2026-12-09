@@ -865,9 +865,13 @@ proc withInferredStandIns*(
 
 proc nativeOpaqueExports*(
     nimcacheDir, sourceRoot, mainSource: string, config: NativeExportConfig,
-    includeShared = false
+    includeShared = false, configInferred = false,
 ): seq[NativeOpaqueExport] =
-  let config = config.withInferredStandIns(nimcacheDir, sourceRoot, mainSource)
+  ## ``configInferred`` marks a ``config`` that already holds the result of
+  ## ``inferNativeTypes``, which rescans every semantic module.
+  let config =
+    if configInferred: config
+    else: config.withInferredStandIns(nimcacheDir, sourceRoot, mainSource)
   var selectors: seq[tuple[item: NativeOpaqueType, shared, standIn: bool]]
   for item in config.opaqueTypes:
     selectors.add (item, false, false)
@@ -1763,9 +1767,11 @@ proc cBackendSymbols(nimcacheDir: string): HashSet[string] =
 
 proc compiledOpaqueExports*(
     nimcacheDir, sourceRoot, mainSource: string, config: NativeExportConfig,
-    includeShared = false
+    includeShared = false, configInferred = false,
 ): seq[NativeOpaqueExport] =
-  result = nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, config, includeShared)
+  result = nativeOpaqueExports(
+    nimcacheDir, sourceRoot, mainSource, config, includeShared, configInferred
+  )
   if result.len > 0:
     let definitions = cBackendSymbols(nimcacheDir)
     for opaque in result.mitems:

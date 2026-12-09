@@ -3304,10 +3304,12 @@ proc readBifNativeBindings*(
   let description = bifNativeDescription(
     nimcacheDir, sourceRoot, libraryName, initSymbol, routines, hooks
   )
-  let selectedTypes = compiledOpaqueExports(
-    nimcacheDir, sourceRoot, sourcePath, exportConfig, includeShared = true
-  )
+  # Infer descendant types once; the opaque export scan reuses the result.
   let inferred = exportConfig.inferNativeTypes(nimcacheDir, sourceRoot, sourcePath)
+  let selectedTypes = compiledOpaqueExports(
+    nimcacheDir, sourceRoot, sourcePath, inferred.config, includeShared = true,
+    configInferred = true,
+  )
   result.projections = selectedPublicNativeDeclarations(nimcacheDir, sourceRoot, sourcePath, exportConfig)
   result.api = buildNativeApi(
     nimcacheDir,
