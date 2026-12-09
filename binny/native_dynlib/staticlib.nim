@@ -1784,6 +1784,13 @@ proc resolveCNativeSymbols(
   var candidates = newSeq[HashSet[string]](result.len)
   var missing: seq[string]
   let backendSymbols = cBackendSymbols(nimcacheDir)
+  # Group definitions by mangled prefix once instead of rescanning every C
+  # definition for each exported routine.
+  var definitionsByPrefix: Table[string, HashSet[string]]
+  for definition in backendSymbols:
+    let prefix = definition.cTokenPrefix
+    if prefix.len > 0:
+      definitionsByPrefix.mgetOrPut(prefix, initHashSet[string]()).incl definition
   let state = cBuildState(nimcacheDir)
   let projectPath = state.getOrDefault("projectPath").getStr
   let libPath = state.getOrDefault("libPath").getStr
@@ -1807,9 +1814,7 @@ proc resolveCNativeSymbols(
     if prefix.len == 0:
       missing.add symbol.nifSymbol
     else:
-      for definition in backendSymbols:
-        if definition.cTokenPrefix == prefix:
-          candidates[index].incl definition
+      candidates[index] = definitionsByPrefix.getOrDefault(prefix)
       candidates[index] = sourceOwnedCBackendSymbols(
         candidates[index], prefix, backendSource, projectPath, libPath
       )
