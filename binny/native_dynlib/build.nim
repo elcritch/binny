@@ -8,7 +8,7 @@
 when not defined(nimscript):
   {.error: "binny/native_dynlib/build is intended for config.nims".}
 
-import std/[algorithm, json, os, strutils]
+import std/[algorithm, json, os, strutils, tables]
 import cachepaths
 
 type
@@ -227,9 +227,16 @@ proc compileProducer(
   arguments.add sourcePath
   config.runNim(arguments)
 
+# Reuse the tool when building and staging in the same NimScript session.
+var builtTools: Table[string, string]
+
 proc buildTool(config: NativeDynlibBuildConfig) =
   if not fileExists(toolSource()):
     fail("Binny native dynlib tool is missing: " & toolSource())
+  let binary = config.toolBinary
+  if binary in builtTools and builtTools[binary] == config.compiler and fileExists(binary):
+    return
+  builtTools.del(binary)
   var arguments =
     @[
       "c",
@@ -237,10 +244,11 @@ proc buildTool(config: NativeDynlibBuildConfig) =
       "--hints:off",
       "--path:" & binnyProjectDir,
       "--nimcache:" & config.toolCache,
-      "--out:" & config.toolBinary,
+      "--out:" & binary,
     ]
   arguments.add toolSource()
   config.runNim(arguments)
+  builtTools[binary] = config.compiler
 
 proc toolArguments(config: NativeDynlibBuildConfig, command: string): seq[string] =
   result = @[config.toolBinary, command]
