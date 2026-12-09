@@ -93,8 +93,10 @@ proc siwinWindowStep*(window: Window): int {.noinline.} =
     )
     doAssert config.writeNativeBindings(bindings)
     let generated = readFile(bindings)
-    doAssert "import siwin/window" in generated
-    doAssert "export window.Window" in generated
+    # The formal `window` would shadow a `window` module qualifier, so the
+    # import takes a generated alias instead of its natural module name.
+    doAssert "import siwin/window as binnyImport0\n" in generated
+    doAssert "export binnyImport0.Window\n" in generated
     doAssert "  Window* =" notin generated
     doAssert "Clipboard" notin generated
     doAssert "proc siwinWindowStep*(window: Window): int" in generated

@@ -230,7 +230,7 @@ proc nativeCompilerSearchPaths*(nimcacheDir: string): seq[string] =
     if searchPath notin result:
       result.add searchPath
 
-proc sourceSelectorPaths(
+proc computeSourceSelectorPaths(
     sourcePath, sourceRoot: string, compilerPaths: openArray[string]
 ): seq[string] =
   let
@@ -242,6 +242,38 @@ proc sourceSelectorPaths(
       let candidate = relativePath(source, compilerPath).replace('\\', '/')
       if candidate notin result:
         result.add candidate
+
+type SourceSelectorCache = object
+  ## Selector paths for one source root and compiler search-path list.
+  sourceRoot: string
+  compilerPaths: seq[string]
+  paths: Table[string, seq[string]]
+
+var sourceSelectorCache {.threadvar.}: SourceSelectorCache
+
+proc sameSearchPaths(cached: seq[string], paths: openArray[string]): bool =
+  if cached.len != paths.len:
+    return false
+  for index, path in paths:
+    if cached[index] != path:
+      return false
+  true
+
+proc sourceSelectorPaths(
+    sourcePath, sourceRoot: string, compilerPaths: openArray[string]
+): seq[string] =
+  ## Export selection asks for the same few hundred sources once per routine,
+  ## type and selector; each answer normalizes the path against every compiler
+  ## search path. Reuse answers while the root and search paths are unchanged.
+  if sourceSelectorCache.sourceRoot != sourceRoot or
+      not sourceSelectorCache.compilerPaths.sameSearchPaths(compilerPaths):
+    sourceSelectorCache = SourceSelectorCache(
+      sourceRoot: sourceRoot, compilerPaths: @compilerPaths
+    )
+  sourceSelectorCache.paths.withValue(sourcePath, cached):
+    return cached[]
+  result = computeSourceSelectorPaths(sourcePath, sourceRoot, compilerPaths)
+  sourceSelectorCache.paths[sourcePath] = result
 
 proc nativeSourceSelectorPaths*(
     nimcacheDir, sourceRoot, sourcePath: string
@@ -833,9 +865,13 @@ proc withInferredStandIns*(
 
 proc nativeOpaqueExports*(
     nimcacheDir, sourceRoot, mainSource: string, config: NativeExportConfig,
-    includeShared = false
+    includeShared = false, configInferred = false,
 ): seq[NativeOpaqueExport] =
-  let config = config.withInferredStandIns(nimcacheDir, sourceRoot, mainSource)
+  ## ``configInferred`` marks a ``config`` that already holds the result of
+  ## ``inferNativeTypes``, which rescans every semantic module.
+  let config =
+    if configInferred: config
+    else: config.withInferredStandIns(nimcacheDir, sourceRoot, mainSource)
   var selectors: seq[tuple[item: NativeOpaqueType, shared, standIn: bool]]
   for item in config.opaqueTypes:
     selectors.add (item, false, false)
@@ -1731,9 +1767,11 @@ proc cBackendSymbols(nimcacheDir: string): HashSet[string] =
 
 proc compiledOpaqueExports*(
     nimcacheDir, sourceRoot, mainSource: string, config: NativeExportConfig,
-    includeShared = false
+    includeShared = false, configInferred = false,
 ): seq[NativeOpaqueExport] =
-  result = nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, config, includeShared)
+  result = nativeOpaqueExports(
+    nimcacheDir, sourceRoot, mainSource, config, includeShared, configInferred
+  )
   if result.len > 0:
     let definitions = cBackendSymbols(nimcacheDir)
     for opaque in result.mitems:
@@ -1752,6 +1790,13 @@ proc resolveCNativeSymbols(
   var candidates = newSeq[HashSet[string]](result.len)
   var missing: seq[string]
   let backendSymbols = cBackendSymbols(nimcacheDir)
+  # Group definitions by mangled prefix once instead of rescanning every C
+  # definition for each exported routine.
+  var definitionsByPrefix: Table[string, HashSet[string]]
+  for definition in backendSymbols:
+    let prefix = definition.cTokenPrefix
+    if prefix.len > 0:
+      definitionsByPrefix.mgetOrPut(prefix, initHashSet[string]()).incl definition
   let state = cBuildState(nimcacheDir)
   let projectPath = state.getOrDefault("projectPath").getStr
   let libPath = state.getOrDefault("libPath").getStr
@@ -1775,9 +1820,7 @@ proc resolveCNativeSymbols(
     if prefix.len == 0:
       missing.add symbol.nifSymbol
     else:
-      for definition in backendSymbols:
-        if definition.cTokenPrefix == prefix:
-          candidates[index].incl definition
+      candidates[index] = definitionsByPrefix.getOrDefault(prefix)
       candidates[index] = sourceOwnedCBackendSymbols(
         candidates[index], prefix, backendSource, projectPath, libPath
       )

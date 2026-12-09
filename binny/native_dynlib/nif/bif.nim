@@ -137,8 +137,13 @@ type
 proc findDeclaration*(module: var BifModule; name: string; tag = ""): Cursor =
   ## Returns an indexed declaration, optionally requiring its enclosing tag.
   result = default(Cursor)
+  # Index entries refer to pool symbols, so one hash lookup replaces a string
+  # comparison per entry, and modules that never mention `name` return here.
+  let sym = module.buf.pool.syms.getKeyId(name)
+  if uint32(sym) == 0:
+    return
   for entry in module.index:
-    if poolSym(module.buf.pool, entry.sym) == name:
+    if entry.sym == sym:
       let declaration = module.buf.cursorAt(entry.pos)
       if tag.len == 0 or
           (declaration.kind == TagLit and declaration.tags.tagName(declaration.cursorTagId) == tag):

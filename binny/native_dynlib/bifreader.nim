@@ -341,18 +341,9 @@ type CompilerTypeContext = object
   parameterDeclarations: ptr Table[string, Cursor]
 
 proc initCompilerTypeContext(): CompilerTypeContext =
-  result.types = initTable[string, PType]()
-  result.parsed = initTable[string, bool]()
-  result.typeNames = initTable[pointer, string]()
-  result.symbols = initTable[string, PSym]()
-  result.symbolNames = initTable[pointer, string]()
-  result.moduleIds = initTable[string, int32]()
-  result.records = initTable[string, seq[NativeRecordPart]]()
-  result.enumValues = initTable[string, seq[NativeEnumValue]]()
-  result.rangeLengths = initTable[string, int64]()
-  result.rangeBounds = initTable[string, tuple[low, high: string]]()
-  result.procTypes = initTable[string, NativeProc]()
-  result.varargsConverters = initTable[string, string]()
+  # Layout collection creates a context per type descriptor, over a million
+  # for a large program. Empty tables allocate on first insertion, so leave
+  # them zero-initialized instead of allocating twelve per context up front.
   result.nextModuleId = 1
 
 proc compilerModuleId(context: var CompilerTypeContext, suffix: string): int32 =
@@ -3304,10 +3295,12 @@ proc readBifNativeBindings*(
   let description = bifNativeDescription(
     nimcacheDir, sourceRoot, libraryName, initSymbol, routines, hooks
   )
-  let selectedTypes = compiledOpaqueExports(
-    nimcacheDir, sourceRoot, sourcePath, exportConfig, includeShared = true
-  )
+  # Infer descendant types once; the opaque export scan reuses the result.
   let inferred = exportConfig.inferNativeTypes(nimcacheDir, sourceRoot, sourcePath)
+  let selectedTypes = compiledOpaqueExports(
+    nimcacheDir, sourceRoot, sourcePath, inferred.config, includeShared = true,
+    configInferred = true,
+  )
   result.projections = selectedPublicNativeDeclarations(nimcacheDir, sourceRoot, sourcePath, exportConfig)
   result.api = buildNativeApi(
     nimcacheDir,
