@@ -8,7 +8,7 @@
 when not defined(nimscript):
   {.error: "binny/native_dynlib/build is intended for config.nims".}
 
-import std/[algorithm, json, os, strutils]
+import std/[algorithm, json, os, strutils, tables]
 import cachepaths
 
 type
@@ -209,7 +209,7 @@ func toolSource(): string =
   binnyProjectDir / "tools/native_dynlib.nim"
 
 proc compileProducer(
-    config: NativeDynlibBuildConfig, sourcePath: string, force = false
+    config: NativeDynlibBuildConfig, sourcePath: string, extra_args: openArray[string] = []
 ) =
   var arguments = @[config.backend]
   arguments.add config.nimArgs
@@ -220,16 +220,22 @@ proc compileProducer(
     "--nimcache:" & config.producerCache,
     "--out:" & config.backendOutput,
   ]
-  if force:
-    arguments.add "-f"
+  arguments.add extra_args
   if config.backend == "c" and hostOS in ["linux", "freebsd"]:
     arguments.add "--passC:-fPIC"
   arguments.add sourcePath
   config.runNim(arguments)
 
+# Reuse the tool when building and staging in the same NimScript session.
+var builtTools: Table[string, string]
+
 proc buildTool(config: NativeDynlibBuildConfig) =
   if not fileExists(toolSource()):
     fail("Binny native dynlib tool is missing: " & toolSource())
+  let binary = config.toolBinary
+  if binary in builtTools and builtTools[binary] == config.compiler and fileExists(binary):
+    return
+  builtTools.del(binary)
   var arguments =
     @[
       "c",
@@ -237,10 +243,11 @@ proc buildTool(config: NativeDynlibBuildConfig) =
       "--hints:off",
       "--path:" & binnyProjectDir,
       "--nimcache:" & config.toolCache,
-      "--out:" & config.toolBinary,
+      "--out:" & binary,
     ]
   arguments.add toolSource()
   config.runNim(arguments)
+  builtTools[binary] = config.compiler
 
 proc toolArguments(config: NativeDynlibBuildConfig, command: string): seq[string] =
   result = @[config.toolBinary, command]
@@ -393,16 +400,20 @@ proc buildNativeDynlib*(config: NativeDynlibBuildConfig) =
   config.validate()
   mkDir(config.nativeBuildDir)
   config.buildTool()
-  config.compileProducer(config.sourcePath)
+  if config.backend == "c":
+    # Preparing the generated root only needs the BIF metadata and C sources.
+    config.compileProducer(config.sourcePath, ["--compileOnly"])
+  else:
+    config.compileProducer(config.sourcePath)
   config.captureCompilerSearchPaths()
   config.prepareRoutines()
   if config.backend == "c":
-    config.compileProducer(config.cRootSource, force = true)
+    config.compileProducer(config.cRootSource, ["-f"])
   elif fileExists(config.cRootSource):
     # The generated root lives outside the producer's project directory. Force
     # IC to regenerate imported C artifacts so every module uses that pass's
     # consistent compiler symbol suffixes.
-    config.compileProducer(config.cRootSource, force = true)
+    config.compileProducer(config.cRootSource, ["-f"])
   else:
     config.compileProducer(config.sourcePath)
   config.writeExportList()
