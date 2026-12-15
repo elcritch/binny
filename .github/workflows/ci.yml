@@ -145,7 +145,7 @@ jobs:
           curl -fsSLO "https://nim-lang.org/download/$archive.sha256"
           if [ "$RUNNER_OS" = Windows ]; then
             sha256sum --check "$archive.sha256"
-            unzip -q "$archive"
+            pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$archive' -DestinationPath ."
             nim_root="$(cygpath -m "$PWD/nim-2.4.2")"
             exe=.exe
             export PATH="/c/msys64/mingw64/bin:$PATH"
