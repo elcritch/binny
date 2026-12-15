@@ -386,9 +386,7 @@ iterator semanticBifPaths*(nimcacheDir: string): string =
 proc loadNativeBif*(path: string): BifModule =
   ## Native binding generation revisits metadata across several passes.
   ## Use owned tokens so completed passes release their buffers and pools.
-  let file = open(path, fmRead)
-  defer: close(file)
-  loadFromFile(file)
+  bif.loadOwned(path)
 
 proc findSemanticBifPath*(nimcacheDir, sourcePath: string): string =
   ## Finds the semantic BIF whose module source matches ``sourcePath``.

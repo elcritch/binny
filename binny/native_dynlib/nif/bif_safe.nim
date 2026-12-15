@@ -9,10 +9,10 @@ when defined(nimony):
   {.feature: "lenientnils".}
 
 import std/[syncio, varints]
-import ./bif except containsSym, load, loadFromFile, loadIndex, loadIndexFromFile
+import ./bif except containsSym, load, loadFromFile, loadIndex, loadIndexFromFile, loadOwned
 import ./nifcore
 
-export bif except containsSym, load, loadFromFile, loadIndex, loadIndexFromFile
+export bif except containsSym, load, loadFromFile, loadIndex, loadIndexFromFile, loadOwned
 
 include compat2
 

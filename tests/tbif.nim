@@ -1,6 +1,7 @@
 import std/[assertions, os, tempfiles]
 
 import binny/bif_safe
+from binny/native_dynlib/nif/bif import loadOwned
 
 const SampleSymbol = "sample.exported.symbol"
 
@@ -50,6 +51,19 @@ block owned_load_keeps_cursors_alive_without_the_file:
   doAssert declaration.kind == TagLit
   doAssert declaration.tags.tagName(declaration.cursorTagId) == "sdef"
   declaration.endRead()
+
+block native_load_keeps_tokens_and_index_after_unmapping:
+  let path = tempBifPath()
+  defer:
+    if fileExists(path):
+      removeFile(path)
+  writeSample(path)
+  var module = loadOwned(path)
+  removeFile(path)
+  doAssert module.index.len == 1
+  let declaration = module.findDeclaration(SampleSymbol)
+  doAssert declaration.tagIs("sdef")
+  doAssert declaration.findChildKind(SymbolDef).symName == SampleSymbol
 
 block load_from_file_leaves_the_file_with_the_caller:
   let path = tempBifPath()

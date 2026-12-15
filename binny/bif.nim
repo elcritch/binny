@@ -6,7 +6,7 @@
 import ./native_dynlib/nif/bif as bif_impl
 import ./native_dynlib/nif/[nifcore, nifqueries]
 
-export bif_impl except beginStore, endStore, getOrQuit,
+export bif_impl except beginStore, endStore, getOrQuit, loadOwned,
   path, readRawData
 export nifcore except adoptForeignTokens
 export nifqueries

@@ -32,6 +32,10 @@ to provide their producer path, library name, compiler flags, and optional
 export filter. The builder uses `nim c` by default. Set `backend = "ic"` to use
 the incremental backend.
 
+To time repeat builds of the library and bindings from this directory, run
+`hyperfine --warmup 3 --runs 10 'nim bindings'`. Use `nim generateBindings` to
+measure binding generation against an existing producer build.
+
 ## Exclude public procedures
 
 `native_dynlib.json` removes selected public procedures before they become
@@ -247,11 +251,14 @@ the remaining requirements.
 
 ## How the build works
 
-Binny supports both the regular C and incremental compiler backends. The
-regular C backend is the default:
+Binny builds `tools/native_dynlib` in release mode. Keep the build directory
+between runs so Nim can reuse the helper when the compiler, arguments and
+dependencies are unchanged. Both backends still rebuild the producer and
+verify the library's exports.
 
-1. `nim c --genBif:on` (or `nim ic --genBif:on`) writes semantic `.s.bif`
-   files and backend `.c` (or `.c.nif`) artifacts.
+1. The default C backend runs `nim c --genBif:on --compileOnly` to write
+   semantic `.s.bif` files, C sources and a build manifest without compiling
+   objects. The incremental backend runs `nim ic --genBif:on`.
 2. `tools/native_dynlib` reads each application BIF, applies
    `native_dynlib.json`, and selects the remaining exported routines plus custom
    ownership hooks required by public types.
@@ -259,14 +266,15 @@ regular C backend is the default:
    C builds use only function definitions in translation units listed by the
    compiler's active JSON link manifest, with source-aware module ownership.
    Declarations and stale artifacts cannot supply export names.
-4. It makes those definitions liveness roots and reruns Nim's normal dependency
-   closure and C emission. With `nim c`, Binny generates a temporary root
-   module; with `nim ic`, it updates the backend roots directly. The C root
-   imports the original producer even for dependency-only exports, and emits
-   out-of-line thunks for selected inline routines and factories for iterators.
-5. On Linux and FreeBSD, the emitted C is recompiled as position-independent
-   code before the generated objects are collected into
-   `libproducer.private.a`.
+4. Binny generates a temporary root module for `nim c`. It imports the
+   original producer even for dependency-only exports, and emits out-of-line
+   thunks for selected inline routines and factories for iterators. Nim
+   compiles the objects with `--noLinking` so it skips the intermediate
+   archive. With `nim ic`, Binny updates the backend roots directly or
+   generates a root module for exception handling.
+5. Binny collects the objects into `libproducer.private.a`. On Linux and
+   FreeBSD, the C backend compiles with `-fPIC` and the incremental backend
+   recompiles its generated C as position-independent code.
 6. The tool extracts that archive and promotes only matched public definitions:
    it clears Mach-O `N_PEXT` on macOS or changes ELF visibility from hidden to
    default on Linux and FreeBSD.

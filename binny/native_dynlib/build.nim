@@ -240,6 +240,8 @@ proc buildTool(config: NativeDynlibBuildConfig) =
     @[
       "c",
       "-d:release",
+      # Let Nim check the helper's dependencies and compiler across invocations.
+      "-d:nimBetterRun",
       "--hints:off",
       "--path:" & binnyProjectDir,
       "--nimcache:" & config.toolCache,
@@ -408,7 +410,8 @@ proc buildNativeDynlib*(config: NativeDynlibBuildConfig) =
   config.captureCompilerSearchPaths()
   config.prepareRoutines()
   if config.backend == "c":
-    config.compileProducer(config.cRootSource, ["-f"])
+    # Binny archives the objects from the final manifest itself.
+    config.compileProducer(config.cRootSource, ["-f", "--noLinking"])
   elif fileExists(config.cRootSource):
     # The generated root lives outside the producer's project directory. Force
     # IC to regenerate imported C artifacts so every module uses that pass's

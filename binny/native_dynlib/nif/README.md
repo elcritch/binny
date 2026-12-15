@@ -13,3 +13,9 @@ remains resident for the process lifetime. The sibling `bif_safe` module adds
 the checked, owned file reader for long-lived tools. Public callers can choose
 the matching facade: `binny/bif` for mmap loading or `binny/bif_safe` for
 recoverable file loading.
+
+The dynlib builder reads its compiler's output with the internal
+`bif.loadOwned`. It decodes the pools and index directly from a temporary
+mapping and copies the token block. This lets each pass release its buffers
+when the last cursor goes away, even if later passes read the same modules
+again. It skips the full validation in `bif_safe`.

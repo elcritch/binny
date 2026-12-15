@@ -493,11 +493,7 @@ proc rStr(r: var BifReader): string =
     endStore(result)
     r.pos += n
 
-proc load*(filename: string): BifModule =
-  ## Read a `BifModule` from a binary `.bif` file, memory-mapping it and BORROWING
-  ## the token block (zero-copy — see `adoptForeignTokens`). Mints fresh pools (the
-  ## bif INVARIANT). The mapping stays resident for the process lifetime.
-  let blob = vfsOpenMmap(filename)          # left mapped for the buffer's lifetime
+proc loadMapped(blob: VfsBlob; owned: static bool): BifModule =
   var r = BifReader(base: cast[uint](blob.data), pos: 0, size: blob.size)
   block:                                    # magic
     let want = magic()
@@ -515,11 +511,17 @@ proc load*(filename: string): BifModule =
   # Skip the alignment pad so the borrowed token block is NifToken-aligned. The
   # mapping's base is page-aligned, so aligning `r.pos` aligns the absolute address.
   r.pos += tokenPad(r.pos)
-  # token block follows the varint header and is borrowed straight from the mapping.
+  # Pools and index are always copied. Only the token block can borrow storage.
   result = BifModule()
   let tokenBytes = tokenCount * sizeof(NifToken)
   assert r.pos + tokenBytes <= r.size, "bif: truncated token block"
-  result.buf = adoptForeignTokens(cast[pointer](r.base + uint(r.pos)), tokenCount)
+  let tokens = cast[pointer](r.base + uint(r.pos))
+  when owned:
+    result.buf = createTokenBuf(max(tokenCount, 16))
+    if tokenCount > 0:
+      copyMem(result.buf.growRawUninit(tokenCount), tokens, tokenBytes)
+  else:
+    result.buf = adoptForeignTokens(tokens, tokenCount)
   r.pos += tokenBytes
   # pools: re-intern in stored (id) order so ids 1,2,… match the token refs.
   for _ in 1 .. nTags:    discard result.buf.tags.tags.getOrIncl(rStr(r))
@@ -534,6 +536,18 @@ proc load*(filename: string): BifModule =
     let pos = int32(rVarint(r))
     let v = int rVarint(r)
     result.index[i] = IndexEntry(sym: sym, pos: pos, vis: IndexVis(v))
+
+proc load*(filename: string): BifModule =
+  ## Read a `BifModule` from a binary `.bif` file, memory-mapping it and BORROWING
+  ## the token block (zero-copy — see `adoptForeignTokens`). Mints fresh pools (the
+  ## bif INVARIANT). The mapping stays resident for the process lifetime.
+  loadMapped(vfsOpenMmap(filename), owned = false)
+
+proc loadOwned*(filename: string): BifModule =
+  ## Decode compiler output in memory and release the mapping before returning.
+  var blob = vfsOpenMmap(filename)
+  defer: blob.closeBlob()
+  loadMapped(blob, owned = true)
 
 # ── self-test ───────────────────────────────────────────────────────────────
 

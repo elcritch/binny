@@ -992,17 +992,20 @@ proc mergeLayout(layouts: var Table[string, AbiTypeEntry], layout: AbiTypeEntry)
   merged.union = merged.union or layout.union
   layouts[layout.typeSymbol] = merged
 
-proc collectBifLayouts(node: Cursor, layouts: var Table[string, AbiTypeEntry],
+proc collectBifLayouts(module: var bif.BifModule, layouts: var Table[string, AbiTypeEntry],
     parameters: ptr Table[string, Cursor]) =
-  if node.kind != TagLit:
-    return
-  if node.tagName == "td":
-    layouts.mergeLayout(bifLayout(node, parameters))
-  var children = node.childCursor()
-  while children.hasMore:
-    if children.kind == TagLit:
-      collectBifLayouts(children, layouts, parameters)
-    children.skip
+  # The index is in token order and includes nested declarations. Walk each
+  # outer declaration once, including type descriptors without an index entry.
+  var next_pos = 0
+  for entry in module.index:
+    if entry.pos < next_pos:
+      continue
+    var node = module.buf.cursorAt(entry.pos)
+    next_pos = entry.pos + node.subtreeWidth
+    while module.buf.cursorToPosition(node) < next_pos:
+      if node.tagIs("td"):
+        layouts.mergeLayout(bifLayout(node, parameters))
+      inc node
 
 proc resolveRecordSelectors(
     record: var seq[NativeRecordPart], layouts: Table[string, AbiTypeEntry]
@@ -2041,8 +2044,6 @@ proc readSharedProcDefaults(routine: var NativeProc, modules: var seq[bif.BifMod
           break
         fields.skip
 
-proc readModuleSource*(path: string): string
-
 func isStdTablesSource(path: string): bool =
   let normalized = normalizedPath(path).replace('\\', '/')
   normalized.endsWith("/lib/pure/collections/tables.nim") or
@@ -2083,22 +2084,22 @@ proc bifNativeDescription(
 
   var layouts: Table[string, AbiTypeEntry]
   for path in paths:
-    let source = readModuleSource(path)
+    var module = loadNativeBif(path)
+    let source = module.readModuleSource()
     if source.len == 0:
       continue
     let identity = path.bifIdentity
+    let source_path = source.normalizedAbsolutePath
     result.modules.add BifModule(identity: identity, name: source.splitFile.name,
-      sourcePath: source.normalizedAbsolutePath, bifPath: path)
-    if source.normalizedAbsolutePath.pathIsWithin(root):
+      sourcePath: source_path, bifPath: path)
+    if source_path.pathIsWithin(root):
       result.applicationModules.add identity
 
-    var module = loadNativeBif(path)
     var parameters: Table[string, Cursor]
     for symbol, _, declaration in module.declarations:
       if declaration.tagIs("sd") and not declaration.findChildTag("param").cursorIsNil:
         parameters[symbol] = declaration
-    for _, _, declaration in module.declarations:
-      collectBifLayouts(declaration, layouts, addr parameters)
+    collectBifLayouts(module, layouts, addr parameters)
 
   finalizeLayouts(layouts)
   for layout in layouts.values:
@@ -3252,12 +3253,7 @@ proc buildNativeApi(
 
 proc readModuleSource*(path: string): string =
   var module = loadNativeBif(path)
-  var cursor = module.buf.beginRead()
-  let sourceNode = cursor.findDescendantTag("modulesrc")
-  let source = sourceNode.findChildKind(StrLit)
-  if not source.cursorIsNil:
-    result = source.strVal
-  cursor.endRead()
+  module.readModuleSource()
 
 proc findSemanticBif*(nimcacheDir, sourcePath: string): string =
   result = findSemanticBifPath(nimcacheDir, sourcePath)

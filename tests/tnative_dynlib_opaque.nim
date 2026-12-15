@@ -42,6 +42,12 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     @[compiler, "opaque", "--path:" & currentSourcePath.parentDir.parentDir] & flags &
       @[source]
   )
+  let tool = temporary / "cache/c/tool" / ("native_dynlib" & ExeExt)
+  let tool_mtime = getLastModificationTime(tool)
+  let manifest = parseFile(cache / "native_backend.json")
+  doAssert manifest["link"].len > 0
+  doAssert not fileExists(manifest["outputFile"].getStr)
+  doAssert fileExists(temporary / "cache/c/libopaque.private.a")
   let generated = readFile(temporary / "opaque_abi.nim")
   doAssert not generated.splitLines.anyIt(it.startsWith("import "))
   doAssert "graphics" notin generated
@@ -71,6 +77,8 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
     @[compiler, "opaque", "--path:" & currentSourcePath.parentDir.parentDir] & flags &
       @[source]
   )
+  doAssert getLastModificationTime(tool) == tool_mtime
+  doAssert readFile(temporary / "opaque_abi.nim") == generated
   discard run(base & @["-r", temporary / "consumer.nim"])
   let rejected = execCmdEx(
     (base & @["--mm:orc", temporary / "consumer.nim"]).mapIt(it.quoteShell).join(" ")
