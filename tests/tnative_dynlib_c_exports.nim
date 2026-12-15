@@ -36,6 +36,13 @@ when defined(macosx) or defined(linux) or defined(freebsd) or defined(windows):
         echo "C exports fixture retained at ", temporary
     createDir(cache)
     copyDir(fixture, project)
+    # Exercise multiple batches of both reachability roots and inline wrappers.
+    const batch_routines = 270
+    let selected_path = application / "selected.nim"
+    var selected_source = readFile(selected_path)
+    for i in 0 ..< batch_routines:
+      selected_source.add "\nproc batched" & $i & "*(x: int): int {.inline.} = x + " & $i & "\n"
+    writeFile(selected_path, selected_source)
     let testFlags =
       when defined(addressSanitizer): @[
         "--passC:-fsanitize=address -fno-omit-frame-pointer", "--passL:-fsanitize=address",
@@ -67,6 +74,7 @@ when defined(macosx) or defined(linux) or defined(freebsd) or defined(windows):
           paramTypes = some(@["$pkg/dep/common.nim:Value", "../other/common.nim:Value", "int"])),
         includeProc("selectedArity", "selected.nim", paramTypes = some(newSeq[string]())),
         includeProc("selectedMode", "selected.nim"),
+        includeProc("batched*", "selected.nim"),
         includeProc("selectedGeneric", "selected.nim", typeArgs = @["int"],
           paramTypes = some(@["int"])),
         includeProc("weightedTotal", "selected.nim", typeArgs = @["int"]),
@@ -114,6 +122,7 @@ void copy_u1__OOZOOZOOZdepZcommon(void) {}
       let root = nativeCRootSourcePath(cache)
       doAssert prepareNativeRoutines(cache, application, source, root, config,
         cBuildManifest = backend & ".json") == ncbC
+      doAssert readFile(root).count("\nmacro ") < batch_routines
       discard run(arguments & @[root])
       var activeObjects: seq[string]
       for node in parseFile(backend & ".json")["link"]:
@@ -135,13 +144,16 @@ void copy_u1__OOZOOZOOZdepZcommon(void) {}
           doAssert "includedValue" notin readFile(path)
       doAssert checkedUnrelated
       let exports = nativeExportSymbols(cache, application, config)
-      var generics = 0
+      var generics, batched: int
       for symbol in exports:
+        if symbol.nifSymbol.startsWith("batched"):
+          inc batched
         if symbol.nifSymbol.startsWith("readImage."):
           doAssert symbol.cSymbol.startsWith("binny_inline_")
         if symbol.nifSymbol.startsWith("selectedGeneric."):
           inc generics
       doAssert generics == 1
+      doAssert batched == batch_routines
       let initSymbol = nativeInitSymbol(library, findSemanticBifPath(cache, source))
       writeNativeExportList(exportsFile, initSymbol, exports)
       var archiveArguments =
@@ -190,6 +202,8 @@ var plainValue = 5
 doAssert selectedMode(plainValue) == 8
 doAssert plainValue == 5
 doAssert selectedGeneric(4) == 9
+doAssert batched0(7) == 7
+doAssert batched269(7) == 276
 var weight = 7
 doAssert weightedTotal(4, weight) == 30
 doAssert weight == 8

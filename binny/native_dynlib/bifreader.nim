@@ -38,7 +38,7 @@ type
     libraryName: string
     initSymbol: string
     modules: seq[BifModule]
-    types: seq[AbiTypeEntry]
+    layouts: Table[string, AbiTypeEntry]
     hooks: seq[AbiHookEntry]
     procs: seq[AbiProcEntry]
     applicationModules: seq[string]
@@ -2082,7 +2082,6 @@ proc bifNativeDescription(
     paths.add path
   paths.sort()
 
-  var layouts: Table[string, AbiTypeEntry]
   for path in paths:
     var module = loadNativeBif(path)
     let source = module.readModuleSource()
@@ -2099,15 +2098,9 @@ proc bifNativeDescription(
     for symbol, _, declaration in module.declarations:
       if declaration.tagIs("sd") and not declaration.findChildTag("param").cursorIsNil:
         parameters[symbol] = declaration
-    collectBifLayouts(module, layouts, addr parameters)
+    collectBifLayouts(module, result.layouts, addr parameters)
 
-  finalizeLayouts(layouts)
-  for layout in layouts.values:
-    result.types.add layout
-  result.types.sort(
-    proc(left, right: AbiTypeEntry): int =
-      cmp(left.typeSymbol, right.typeSymbol)
-  )
+  finalizeLayouts(result.layouts)
 
   for symbol in routines:
     result.procs.add AbiProcEntry(
@@ -2360,7 +2353,7 @@ iterator objectAncestors(payload: string, layouts: Table[string, AbiTypeEntry]):
 
 proc buildNativeApi(
     nimcacheDir, bifPath: string,
-    sourceDescription: BifNativeDescription,
+    sourceDescription: sink BifNativeDescription,
     typeImports: openArray[NativeTypeImport],
     opaqueExports: openArray[NativeOpaqueExport],
     unusedInferredTypes: HashSet[string],
@@ -2376,10 +2369,11 @@ proc buildNativeApi(
   for module in description.modules:
     module_sources[module.identity] = module.sourcePath
 
-  var layouts: Table[string, AbiTypeEntry]
+  var layouts = move description.layouts
+  # Preserve declaration order without sorting or copying the layouts themselves.
+  var layout_symbols = toSeq(layouts.keys)
+  layout_symbols.sort()
   var preferredTypeIndexes: Table[string, int]
-  for layout in description.types:
-    layouts[layout.typeSymbol] = layout
 
   var modules = loadBifModules(bifPath, description)
   for item in description.procs.mitems:
@@ -3115,8 +3109,8 @@ proc buildNativeApi(
       result.types.add typ
       represented[typ.typeId] = true
 
-  for describedLayout in description.types:
-    let layout = layouts[describedLayout.typeSymbol]
+  for symbol in layout_symbols:
+    let layout = layouts[symbol]
     let hasUnresolvedElement =
       layout.elementTypeSymbol in layouts and
       layouts[layout.elementTypeSymbol].kind in ["genericbody", "genericinvocation"]
@@ -3236,8 +3230,8 @@ proc buildNativeApi(
   for typ in result.types:
     if typ.kind == ntRefObject:
       named_ref_types[typ.typeId] = true
-  for refLayout in description.types:
-    let layout = layouts[refLayout.typeSymbol]
+  for symbol in layout_symbols:
+    let layout = layouts[symbol]
     if layout.typeSymbol notin requiredTypes or
         layout.typeSymbol in represented or
         layout.typeSymbol in named_ref_types or layout.kind != "ref" or

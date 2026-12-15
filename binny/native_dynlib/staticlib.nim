@@ -2205,7 +2205,37 @@ macro binnyBaseObject(T: typedesc): untyped =
 proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
   symbol.owner.lineInfoObj.filename == source
 {.pop.}
+
+proc binnyKeep(roots, symbols: NimNode, source: string) {.compileTime.} =
+  for symbol in symbols:
+    if not binnyOwnedBy(symbol, source):
+      continue
+    let implementation = symbol.getImpl
+    if implementation.kind in {nnkProcDef, nnkFuncDef, nnkMethodDef, nnkConverterDef} and
+        implementation[2].kind == nnkEmpty and
+        implementation[6].kind notin {nnkEmpty, nnkSym}:
+      roots.add newLetStmt(genSym(nskLet, "binnyRoot"), symbol)
 """
+
+  # Keep literal bindSym calls in the producer's scope. Limit the amount of
+  # work per macro so large libraries do not exhaust the compiler VM's limits.
+  var batch_number, batch_size: int
+  proc finishBatch() =
+    if batch_size > 0:
+      content.add "\nbinnyRootBatch" & $batch_number & "()\n"
+      batch_size = 0
+
+  proc addToBatch(statement: string) =
+    const batchLimit = 256
+    if batch_size == batchLimit:
+      finishBatch()
+    if batch_size == 0:
+      inc batch_number
+      content.add "\nmacro binnyRootBatch" & $batch_number &
+        "(): untyped =\n  result = newStmtList()\n"
+    content.add "  " & statement & "\n"
+    inc batch_size
+
   var rootedNames = initHashSet[string]()
   for routine in routines:
     let
@@ -2214,21 +2244,39 @@ proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
       key = source & "\x1f" & name
     if key notin rootedNames:
       rootedNames.incl key
-      let keepMacro = "binnyKeepRoutine" & $rootedNames.len
-      content.add "\nmacro " & keepMacro & "(): untyped =\n"
-      content.add "  let symbols = bindSym(" & name.nimStringLiteral & ", brForceOpen)\n"
-      content.add "  result = newStmtList()\n"
-      content.add "  for symbol in symbols:\n"
-      content.add "    let implementation = symbol.getImpl\n"
-      content.add "    if binnyOwnedBy(symbol, " & source.nimStringLiteral & ") and\n"
-      content.add "        implementation.kind in {nnkProcDef, nnkFuncDef, " &
-        "nnkMethodDef, nnkConverterDef} and\n"
-      content.add "        implementation[2].kind == nnkEmpty and\n"
-      content.add "        implementation[6].kind notin {nnkEmpty, nnkSym}:\n"
-      content.add "      result.add newLetStmt(genSym(nskLet, " &
-        "\"binnyRoot\"), symbol)\n"
-      content.add "\n" & keepMacro & "()\n"
+      addToBatch("binnyKeep(result, bindSym(" & name.nimStringLiteral &
+        ", brForceOpen), " & source.nimStringLiteral & ")")
+  finishBatch()
 
+  if result.len > 0:
+    content.add """
+proc binnyCandidates(symbols: NimNode, source, file: string, line, column: int,
+    expansion: string, expansionLine, expansionColumn: int): seq[NimNode] {.compileTime.} =
+  for symbol in symbols:
+    if not binnyOwnedBy(symbol, source):
+      continue
+    let implementation = symbol.getImpl
+    if implementation.kind notin {nnkProcDef, nnkFuncDef, nnkMethodDef, nnkConverterDef, nnkIteratorDef}:
+      continue
+    let position = implementation[0].lineInfoObj
+    if position.filename != file or position.line != line or position.column != column:
+      continue
+    if expansion.len > 0:
+      let origin = implementation.lineInfoObj
+      if origin.filename != expansion or origin.line != expansionLine or origin.column != expansionColumn:
+        continue
+    result.add symbol
+
+proc binnyExport(candidates: seq[NimNode], name, exportName: string,
+    isIterator, mayRaise: bool): NimNode {.compileTime.} =
+  if candidates.len != 1:
+    error("cannot identify native export " & name)
+  if isIterator:
+    result = binnyIteratorFactory(candidates[0], exportName, mayRaise)
+  else:
+    result = binnyInlineThunk(candidates[0], exportName, mayRaise)
+
+"""
   for index, routine in routines:
     if routine.thunkKey in result:
       let
@@ -2237,6 +2285,19 @@ proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
         keepMacro = "binnyExportInline" & $index
         exportName = result[routine.thunkKey].getStr
         thunk_builder = if routine.iteratorRoutine: "binnyIteratorFactory" else: "binnyInlineThunk"
+        declaration_file = if routine.declarationFile.len > 0: routine.declarationFile else: source
+        candidates = "binnyCandidates(bindSym(" & name.nimStringLiteral & ", brForceOpen), " &
+          source.nimStringLiteral & ", " & declaration_file.nimStringLiteral & ", " &
+          $routine.sourceLine & ", " & $routine.sourceColumn & ", " &
+          routine.expansionFile.nimStringLiteral & ", " & $routine.expansionLine & ", " &
+          $routine.expansionColumn & ")"
+      if routine.genericOrigin.len == 0 and not routine.matchParameterTypes:
+        addToBatch("result.add binnyExport(" & candidates & ", " &
+          routine.nifSymbol.nimStringLiteral & ", " & exportName.nimStringLiteral & ", " &
+          $routine.iteratorRoutine & ", " & $routine.mayRaise & ")")
+        continue
+      # Generic and signature-dependent thunks require typed macro arguments.
+      finishBatch()
       let
         match_specialization = routine.matchParameterTypes and routine.genericOrigin.len > 0
         macroParameter = if routine.matchParameterTypes: "expected: typed" else: ""
@@ -2245,36 +2306,21 @@ proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
         content.add "  result = newCall(bindSym(\"binnySpecialize" & $index & "\"), expected)\n"
       else:
         content.add "  result = newStmtList()\n"
-      content.add "  for symbol in bindSym(" & name.nimStringLiteral & ", brForceOpen):\n"
-      content.add "    let implementation = symbol.getImpl\n"
-      content.add "    if implementation.kind notin {nnkProcDef, nnkFuncDef, " &
-        "nnkMethodDef, nnkConverterDef, nnkIteratorDef}:\n"
-      content.add "      continue\n"
-      content.add "    let position = implementation[0].lineInfoObj\n"
-      let declarationFile = if routine.declarationFile.len > 0: routine.declarationFile else: source
-      content.add "    if binnyOwnedBy(symbol, " & source.nimStringLiteral & ") and\n"
-      content.add "        position.filename == " & declarationFile.nimStringLiteral & " and\n"
-      if routine.matchParameterTypes and not match_specialization:
-        content.add "        binnySameParameters(symbol, expected) and\n"
-      if routine.expansionFile.len > 0:
-        content.add "        implementation.lineInfoObj.filename == " & routine.expansionFile.nimStringLiteral & " and\n"
-        content.add "        implementation.lineInfoObj.line == " & $routine.expansionLine & " and\n"
-        content.add "        implementation.lineInfoObj.column == " & $routine.expansionColumn & " and\n"
-      content.add "        position.line == " & $routine.sourceLine & " and\n"
-      content.add "        position.column == " & $routine.sourceColumn & ":\n"
+      content.add "  for symbol in " & candidates & ":\n"
       if routine.genericOrigin.len > 0:
         let specialization_macro = "binnySpecialize" & $index
         # A typed macro receives the compiler's concrete routine symbol, so the
         # forwarding signature preserves ownership modifiers and overloads.
-        content.add "      var specialization = newTree(nnkBracketExpr, symbol)\n"
+        content.add "    var specialization = newTree(nnkBracketExpr, symbol)\n"
         for argument in routine.genericArguments:
-          content.add "      specialization.add parseExpr(" & argument.nimStringLiteral & ")\n"
+          content.add "    specialization.add parseExpr(" & argument.nimStringLiteral & ")\n"
         if match_specialization:
-          content.add "      result.add newCall(bindSym(\"binnyTrySpecialize\"), specialization)\n"
+          content.add "    result.add newCall(bindSym(\"binnyTrySpecialize\"), specialization)\n"
         else:
-          content.add "      result.add newCall(bindSym(" & specialization_macro.nimStringLiteral &
+          content.add "    result.add newCall(bindSym(" & specialization_macro.nimStringLiteral &
             "), specialization)\n"
       else:
+        content.add "    if binnySameParameters(symbol, expected):\n"
         content.add "      result.add " & thunk_builder & "(symbol, " &
           exportName.nimStringLiteral & ", " & $routine.mayRaise & ")\n"
       if not match_specialization:
@@ -2309,6 +2355,8 @@ proc binnyOwnedBy(symbol: NimNode, source: string): bool {.compileTime.} =
         content.add "\n" & keepMacro & "(proc(" & parameters.join(", ") & ") = discard)\n"
       else:
         content.add "\n" & keepMacro & "()\n"
+
+  finishBatch()
 
   var typeHooks: Table[string, seq[NativeHookSymbol]]
   for hook in hooks:

@@ -431,19 +431,20 @@ proc specializationArgumentsImpl(evidence: GenericEvidence, origin, instance: Cu
 proc originDeclaration*(evidence: GenericEvidence, symbol: string): Cursor =
   evidence.declarations.getOrDefault(symbol)
 
+proc signatureTypeKey(evidence: GenericEvidence, symbol: string): string =
+  if symbol notin evidence.types: return symbol
+  let typ = evidence.types[symbol]
+  if typ.kind == tyAlias: return evidence.signatureTypeKey(typ.sons[^1])
+  if typ.nominal.len > 0 and typ.kind notin {tyGenericInst, tyGenericInvocation}:
+    return $typ.kind & ":" & typ.nominal
+  result = $typ.kind
+  let limit = typ.sons.len - ord(typ.kind == tyGenericInst)
+  for index in 0..<limit:
+    result.add "[" & evidence.signatureTypeKey(typ.sons[index]) & "]"
+
 proc signatureKey*(evidence: GenericEvidence, declaration: Cursor): string =
-  proc identity(symbol: string): string =
-    if symbol notin evidence.types: return symbol
-    let typ = evidence.types[symbol]
-    if typ.kind == tyAlias: return identity(typ.sons[^1])
-    if typ.nominal.len > 0 and typ.kind notin {tyGenericInst, tyGenericInvocation}:
-      return $typ.kind & ":" & typ.nominal
-    result = $typ.kind
-    let limit = typ.sons.len - ord(typ.kind == tyGenericInst)
-    for index in 0..<limit:
-      result.add "[" & identity(typ.sons[index]) & "]"
   let types = evidence.signatureTypes(declaration)
   if types.len == 0:
     fail("missing compiler routine type for " & declaration.findChildKind(SymbolDef).symName)
   for index in 1..<types.len:
-    result.add "\x1f" & identity(types[index])
+    result.add "\x1f" & evidence.signatureTypeKey(types[index])
