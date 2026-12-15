@@ -1,4 +1,4 @@
-version = "0.14.4"
+version = "0.14.5"
 author = "Jaremy Creechley"
 description = "Build native Nim dynamic libraries and strongly typed bindings without C export shims"
 license = "MIT"
