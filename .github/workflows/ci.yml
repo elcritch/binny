@@ -38,6 +38,9 @@ jobs:
       - name: Test native binding generation
         run: nim c -r tests/tnative_dynlib.nim
 
+      - name: Test prepared C roots
+        run: nim c -r tests/tnative_dynlib_prepared.nim
+
       - name: Test NimKit stand-in fields and defaults
         run: nim c -r tests/tnative_dynlib_nimkit.nim
 
@@ -170,6 +173,9 @@ jobs:
 
       - name: Test native binding generation and runtime guards
         run: nim c -r tests/tnative_dynlib.nim
+
+      - name: Test prepared C roots
+        run: nim c -r tests/tnative_dynlib_prepared.nim
 
       - name: Test shared native subtype hierarchies
         run: nim c -r tests/tnative_dynlib_subtypes.nim

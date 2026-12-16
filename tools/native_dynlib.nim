@@ -1,4 +1,4 @@
-import std/[os, strutils]
+import std/[algorithm, json, os, sha1, strutils]
 import binny/native_dynlib
 import binny/native_dynlib/exportconfig
 import binny/native_dynlib/staticlib
@@ -6,7 +6,8 @@ import binny/native_dynlib/staticlib
 proc usage() {.noreturn.} =
   quit """
 usage:
-  native_dynlib prepare NIMCACHE SOURCE_ROOT MAIN_SOURCE C_ROOT [--config:CONFIG] [--c-build-manifest:JSON] [--forbid-exceptions]
+  native_dynlib prepare NIMCACHE SOURCE_ROOT MAIN_SOURCE C_ROOT [--config:CONFIG] [--c-build-manifest:JSON] [--forbid-exceptions] [--snapshot:FILE]
+  native_dynlib restore-root NIMCACHE SNAPSHOT C_ROOT
   native_dynlib exports NIMCACHE SOURCE_ROOT MAIN_SOURCE LIBRARY EXPORT_LIST [--config:CONFIG] [--forbid-exceptions]
   native_dynlib root NIMCACHE MAIN_SOURCE LIBRARY EXPORT_LIST [--config:CONFIG] [--forbid-exceptions]
   native_dynlib bindings NIMCACHE SOURCE_ROOT SOURCE LIBRARY OUTPUT [--config:CONFIG] [--library-strdefine] [--forbid-exceptions]
@@ -18,6 +19,35 @@ usage:
 type NativeExportControl = object
   initSymbol: string
   symbols: seq[NativeExportSymbol]
+
+proc rootDigest(cache, source: string): string =
+  let inputs = readFile(cache / nativeCompilerPathsFilename)
+  $secureHash(inputs & "\n" & source)
+
+proc snapshotRoot(cache, main_source, root, path: string) =
+  # The generated root imports modules directly. It can keep a removed
+  # dependency alive even after the producer stops importing it.
+  var modules: seq[string]
+  for module in activeSemanticBifPaths(cache, main_source):
+    modules.add module.extractFilename
+  modules.sort()
+  let source = readFile(root)
+  writeFile(path, $(%*{
+    "digest": rootDigest(cache, source), "modules": modules, "source": source,
+  }))
+
+proc restoreRoot(cache, path, root: string): bool =
+  try:
+    let snapshot = parseFile(path)
+    if snapshot.kind != JObject:
+      return false
+    let source = snapshot.getOrDefault("source").getStr
+    if source.len == 0 or snapshot.getOrDefault("digest").getStr != rootDigest(cache, source):
+      return false
+    writeFile(root, source)
+    result = true
+  except JsonParsingError, IOError:
+    return false
 
 proc loadConfigArgument(value: string): NativeExportConfig =
   for prefix in ["--config:", "--config="]:
@@ -76,15 +106,22 @@ if paramCount() == 0:
 
 try:
   case paramStr(1)
+  of "restore-root":
+    if paramCount() != 4:
+      usage()
+    if not restoreRoot(paramStr(2), paramStr(3), paramStr(4)):
+      quit(QuitFailure)
   of "prepare":
-    if paramCount() notin 5..8:
+    if paramCount() notin 5..9:
       usage()
     var exportConfig: NativeExportConfig
-    var cBuildManifest: string
+    var cBuildManifest, snapshot: string
     for index in 6..paramCount():
       let argument = paramStr(index)
       if argument.startsWith("--c-build-manifest:"):
         cBuildManifest = argument["--c-build-manifest:".len ..^ 1]
+      elif argument.startsWith("--snapshot:"):
+        snapshot = argument["--snapshot:".len ..^ 1]
       else:
         exportConfig.applyConfigArgument(argument)
     let backend = prepareNativeRoutines(
@@ -92,6 +129,8 @@ try:
     )
     case backend
     of ncbC:
+      if snapshot.len > 0:
+        snapshotRoot(paramStr(2), paramStr(4), paramStr(5), snapshot)
       echo "generated C-backend roots: ", paramStr(5)
     of ncbIncremental:
       echo "rooted incremental C NIF definitions"
