@@ -170,6 +170,25 @@ from Atlas, Nimble, a checkout or `--path`. Binny uses `nim c` by default. The
 incremental backend (`backend = "ic"`) supports plain exports but not opaque or
 subclassable types.
 
+### Reusing a prepared C root
+
+For repeated `nim c` builds, set `nativeBuild.reusePreparedRoot = true` before
+calling the builder. The first successful build saves the generated root module
+and its import list in `<buildRoot>/c/binny_prepared.json`. This file can be
+kept even when the `producer` directory is cleared.
+
+On a matching build, Binny compiles that root first and checks it against a
+root regenerated from the new compiler metadata. If they agree, Binny skips
+the initial producer pass and lets Nim reuse unchanged C objects. Binny still
+links the library, verifies its exports and generates any requested bindings.
+A changed import list, changed root or failed trial compile triggers the usual
+two-pass build. A change to the compiler arguments or export configuration
+also starts a fresh build.
+
+This option defaults to off and has no effect on `nim ic`. The snapshot contains
+Nim source with absolute paths. Only reuse it in a trusted build directory at
+the same checkout path. Delete the snapshot to force a fresh preparation.
+
 ## Calling a Nim 2 library from Nimony
 
 Import `binny/nimony_bindings` in the Nim 2 producer and select the procedures

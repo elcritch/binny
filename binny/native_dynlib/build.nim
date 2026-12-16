@@ -30,10 +30,13 @@ type
     ## Reject raising exports. Defaults to the
     ## ``features.binny.forbidExceptions`` compile-time feature.
     forbidExceptions*: bool
+    ## Try the last verified C root first, then validate it against fresh BIF.
+    reusePreparedRoot*: bool
 
 const
   binnyProjectDir = currentSourcePath.parentDir.parentDir.parentDir
   nativeCompilerPathsFilename = "binny_nim_paths.json"
+  preparedRootFilename = "binny_prepared.json"
 
 proc fail(message: string) {.noreturn.} =
   raise newException(NativeDynlibBuildError, message)
@@ -61,6 +64,7 @@ proc initNativeDynlibBuildConfig*(
     backend = "",
     compiler = "",
     forbidExceptions = defined(features.binny.forbidExceptions),
+    reusePreparedRoot = false,
 ): NativeDynlibBuildConfig =
   ## Creates a native-dynlib build with normal ``nim c`` as the default backend.
   ##
@@ -107,6 +111,7 @@ proc initNativeDynlibBuildConfig*(
     else:
       getCurrentCompilerExe()
   result.forbidExceptions = forbidExceptions
+  result.reusePreparedRoot = reusePreparedRoot
 
 func nativeBuildDir*(config: NativeDynlibBuildConfig): string =
   ## Returns the backend-specific artifact directory.
@@ -188,10 +193,22 @@ proc captureCompilerSearchPaths(config: NativeDynlibBuildConfig) =
     let path = absoluteProjectPath(value)
     if dirExists(path) and path notin searchPaths:
       searchPaths.add path
-  writeFile(
-    config.producerCache / nativeCompilerPathsFilename,
-    $(%*{"lib_paths": searchPaths}),
-  )
+  let manifest = %*{"lib_paths": searchPaths}
+  if config.backend == "c" and config.reusePreparedRoot:
+    let exports =
+      if config.exportConfigPath.len > 0: readFile(config.exportConfigPath)
+      else: ""
+    manifest["rootInputs"] = %*{
+      "source": config.sourcePath, "sourceRoot": config.sourceRoot,
+      "cache": config.producerCache, "compiler": config.compiler,
+      "version": description.getOrDefault("version"),
+      "nimExe": description.getOrDefault("nimExe"),
+      "defines": description.getOrDefault("defined_symbols"),
+      "os": hostOS, "cpu": hostCPU, "args": config.nimArgs,
+      "exportConfig": config.exportConfigPath, "exports": exports,
+      "forbidExceptions": config.forbidExceptions,
+    }
+  writeFile(config.producerCache / nativeCompilerPathsFilename, $manifest)
 
 func toolCache(config: NativeDynlibBuildConfig): string =
   config.nativeBuildDir / "tool"
@@ -208,10 +225,10 @@ func cRootSource(config: NativeDynlibBuildConfig): string =
 func toolSource(): string =
   binnyProjectDir / "tools/native_dynlib.nim"
 
-proc compileProducer(
+proc producerCommand(
     config: NativeDynlibBuildConfig, sourcePath: string, extra_args: openArray[string] = []
-) =
-  var arguments = @[config.backend]
+): seq[string] =
+  var arguments = @[config.compiler, config.backend]
   arguments.add config.nimArgs
   arguments.add [
     "--genBif:on",
@@ -224,7 +241,7 @@ proc compileProducer(
   if config.backend == "c" and hostOS in ["linux", "freebsd"]:
     arguments.add "--passC:-fPIC"
   arguments.add sourcePath
-  config.runNim(arguments)
+  result = arguments
 
 # Reuse the tool when building and staging in the same NimScript session.
 var builtTools: Table[string, string]
@@ -260,7 +277,7 @@ proc addExportConfig(arguments: var seq[string], config: NativeDynlibBuildConfig
   if config.forbidExceptions:
     arguments.add "--forbid-exceptions"
 
-proc prepareRoutines(config: NativeDynlibBuildConfig) =
+proc prepareCommand(config: NativeDynlibBuildConfig): seq[string] =
   var arguments = config.toolArguments("prepare")
   arguments.add [
     config.producerCache, config.sourceRoot, config.sourcePath, config.cRootSource
@@ -268,7 +285,9 @@ proc prepareRoutines(config: NativeDynlibBuildConfig) =
   arguments.addExportConfig(config)
   if config.backend == "c":
     arguments.add "--c-build-manifest:" & config.backendOutput & ".json"
-  runCommand(arguments)
+    if config.reusePreparedRoot:
+      arguments.add "--snapshot:" & config.producerCache / preparedRootFilename
+  result = arguments
 
 proc writeExportList(config: NativeDynlibBuildConfig) =
   var arguments = config.toolArguments("exports")
@@ -397,33 +416,76 @@ proc verifyExports(config: NativeDynlibBuildConfig) =
   if actual != expected:
     fail("native library exports do not match the BIF-derived export list")
 
+proc clearSemanticFiles(config: NativeDynlibBuildConfig) =
+  # Binny scans all semantic modules. Keep reusable C objects, but never let
+  # a previous import graph contribute declarations to this preparation.
+  for path in listFiles(config.producerCache):
+    if path.endsWith(".s.bif"):
+      rmFile(path)
+
+proc tryPreparedRoot(config: NativeDynlibBuildConfig, snapshot: string): bool =
+  if not fileExists(snapshot):
+    return false
+  let restore = config.toolArguments("restore-root") &
+    @[config.producerCache, snapshot, config.cRootSource]
+  if gorgeEx(quoteShellCommand(restore)).exitCode != 0:
+    return false
+
+  # A removed or renamed routine may make the old root uncompilable. Let
+  # the normal producer build report diagnostics if the source itself fails.
+  config.clearSemanticFiles()
+  let compile = config.producerCommand(config.cRootSource, ["--noLinking"])
+  let (output, code) = gorgeEx(quoteShellCommand(compile))
+  if code != 0 or gorgeEx(quoteShellCommand(config.prepareCommand())).exitCode != 0:
+    return false
+  if readFile(snapshot) != readFile(config.producerCache / preparedRootFilename):
+    return false
+  if output.len > 0:
+    echo output
+  echo "Binny reused the prepared C root"
+  result = true
+
+proc buildCProducer(config: NativeDynlibBuildConfig, snapshot: string) =
+  if config.reusePreparedRoot:
+    mkDir(config.producerCache)
+    config.captureCompilerSearchPaths()
+    if config.tryPreparedRoot(snapshot):
+      return
+    echo "Binny preparing the C root from the producer"
+    config.clearSemanticFiles()
+  # Preparing the generated root only needs the BIF metadata and C sources.
+  runCommand(config.producerCommand(config.sourcePath, ["--compileOnly"]))
+  if not config.reusePreparedRoot:
+    config.captureCompilerSearchPaths()
+  runCommand(config.prepareCommand())
+  # Binny archives the objects from the final manifest itself.
+  runCommand(config.producerCommand(config.cRootSource, ["-f", "--noLinking"]))
+
 proc buildNativeDynlib*(config: NativeDynlibBuildConfig) =
   ## Builds, promotes, links, and verifies one BIF-derived native dynlib.
   config.validate()
   mkDir(config.nativeBuildDir)
   config.buildTool()
+  let snapshot = config.nativeBuildDir / preparedRootFilename
   if config.backend == "c":
-    # Preparing the generated root only needs the BIF metadata and C sources.
-    config.compileProducer(config.sourcePath, ["--compileOnly"])
+    config.buildCProducer(snapshot)
   else:
-    config.compileProducer(config.sourcePath)
-  config.captureCompilerSearchPaths()
-  config.prepareRoutines()
-  if config.backend == "c":
-    # Binny archives the objects from the final manifest itself.
-    config.compileProducer(config.cRootSource, ["-f", "--noLinking"])
-  elif fileExists(config.cRootSource):
-    # The generated root lives outside the producer's project directory. Force
-    # IC to regenerate imported C artifacts so every module uses that pass's
-    # consistent compiler symbol suffixes.
-    config.compileProducer(config.cRootSource, ["-f"])
-  else:
-    config.compileProducer(config.sourcePath)
+    runCommand(config.producerCommand(config.sourcePath))
+    config.captureCompilerSearchPaths()
+    runCommand(config.prepareCommand())
+    if fileExists(config.cRootSource):
+      # The root lives outside the producer project. Regenerate imported C
+      # artifacts with this pass's symbol suffixes.
+      runCommand(config.producerCommand(config.cRootSource, ["-f"]))
+    else:
+      runCommand(config.producerCommand(config.sourcePath))
   config.writeExportList()
   config.makeIncrementalObjectsPic()
   config.archiveObjects()
   config.promoteAndLink()
   config.verifyExports()
+  if config.backend == "c" and config.reusePreparedRoot:
+    mvFile(config.producerCache / preparedRootFilename, snapshot)
 
 proc generateNativeDynlibBindings*(
     config: NativeDynlibBuildConfig, outputPath = "", libraryPath = ""
