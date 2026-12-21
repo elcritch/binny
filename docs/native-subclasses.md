@@ -120,10 +120,29 @@ an import for each base that clients may subclass:
 The producer and consumer must resolve `myapi/types` to the same declaration,
 including its package and module identity, and use compatible compile-time
 options and dependencies. Identical files copied into different source trees
-can have different Nim runtime identities; use a shared source location or an
-installation that produces matching Nim identities. Any types in its fields
-must also be available to the consumer. A declaration module containing renderer dependencies therefore still
-requires those dependencies: Binny does not invent a hidden inheritable layout.
+can have different Nim runtime identities. To share the hierarchy across
+independent installs, use `binnyDeclaredIn` around the declarations in the
+shared module and give both builds the same absolute identity path.
+
+```nim
+import binny/native_dynlib/typeidentity
+
+binnyDeclaredIn("/native-abi/myapi/types.nim"):
+  type View* = ref object of RootObj
+```
+
+The identity path can be virtual. Keep the module and package names the same
+and pin the source identity of every shared ancestor whose path can vary. Use
+`binnyNamedTypesDeclaredIn` with a list of type names when only some declarations
+in a mutually recursive type section are shared. For
+an existing binary, pin the consumer declarations to the paths used to build
+that binary. This preserves normal `of` checks and checked conversions on both
+sides of the library, including for consumer-defined subclasses. A pointer cast
+leaves the runtime type metadata attached to the object.
+
+Any types in the shared object's fields must also be available to the consumer.
+For example, a declaration module that uses renderer types still requires the
+renderer dependencies in both builds.
 A generated `opaqueTypes` reference is a handle, not an inheritable Nim class;
 select the actual shared base with `typeImports` instead.
 
