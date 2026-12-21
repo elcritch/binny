@@ -56,6 +56,9 @@ jobs:
       - name: Test shared native subtype hierarchies
         run: nim c -r tests/tnative_dynlib_subtypes.nim
 
+      - name: Test relocatable stand-in bindings
+        run: nim c -r tests/tnative_dynlib_standins.nim
+
       - name: Test opaque native references and values
         run: nim c -r tests/tnative_dynlib_opaque.nim
 
@@ -179,6 +182,9 @@ jobs:
 
       - name: Test shared native subtype hierarchies
         run: nim c -r tests/tnative_dynlib_subtypes.nim
+
+      - name: Test relocatable stand-in bindings
+        run: nim c -r tests/tnative_dynlib_standins.nim
 
       - name: Test opaque native references and values
         run: nim c -r tests/tnative_dynlib_opaque.nim

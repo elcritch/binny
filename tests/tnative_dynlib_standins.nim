@@ -221,4 +221,24 @@ block emptyDefaults:
       doAssert failed.exitCode != 0 and "cannot initialize field " & field in failed.output,
         failed.output
       writeFile(types, original)
+
+  block relocated_bindings:
+    # Released bindings move away from the producer, often into the consumer's
+    # package. Imports and type identities must not depend on where they live.
+    discard run(build)
+    let relocated = temporary / "consumerapp"
+    createDir(relocated)
+    writeFile(relocated / "consumerapp.nimble", "")
+    for name in ["subtypes_abi_parts", "subtypes_abi_standins"]:
+      moveDir(temporary / name, relocated / name)
+    for path in walkFiles(temporary / "subtypes_abi*.nim"):
+      moveFile(path, relocated / path.extractFilename)
+    copyFile(consumer, relocated / consumer.extractFilename)
+    discard run(@[
+      compiler, "c", "-r", "--mm:arc", "-d:useMalloc", "--noNimblePath",
+      # The fixture root still supplies shared modules such as `protocol`.
+      "--path:" & repo, "--path:" & relocated, "--path:" & temporary,
+      "--nimcache:" & temporary / "relocated-cache",
+      "--out:" & relocated / "standin_consumer",
+    ] & flags & @[relocated / "standin_consumer.nim"])
   completed = true
