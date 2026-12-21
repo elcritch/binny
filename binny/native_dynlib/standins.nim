@@ -151,19 +151,7 @@ func withoutQualifier(expression, alias: string): string =
       result.add expression[index]
       inc index
 
-proc relocationMacro(): string =
-  """
-macro binnyDeclaredIn(file: static string; body: untyped): untyped =
-  ## Attributes the declarations to the producer source. The declaring path is
-  ## part of each object type's runtime identity, which `of` checks compare.
-  proc relocate(node: NimNode) =
-    node.setLineInfo(file, 1, 1)
-    for child in node:
-      relocate(child)
-  relocate(body)
-  body
-
-"""
+const relocationMacro = staticRead("typeidentity.nim")
 
 proc spellableDefault(api: NativeApi, expr: NativeDefault): bool =
   ## True when every type and routine in a default exists without the runtime,
@@ -495,7 +483,6 @@ proc generateStandIns*(
     content.add "# Generated modules import every module their declarations might name.\n{.warning[UnusedImport]: off.}\n"
     content.add "## Stand-in for " & source.extractFilename &
       ". Consumers compile it instead of the producer module.\n\n"
-    content.add "import std/macros\n"
     content.add api.systemImport
     for module in sorted(toSeq(modules)):
       let name = nimIdentifier(module.importModuleName)
@@ -508,7 +495,7 @@ proc generateStandIns*(
     if libraryNameStrdefine:
       content.add " {.strdefine.}"
     content.add " = " & libraryPath.escape & "\n\n"
-    content.add relocationMacro()
+    content.add relocationMacro & "\n"
     content.add "binnyDeclaredIn(" & source.escape & "):\n  type\n"
     content.add declarations.join("\n")
     content.add "\n"

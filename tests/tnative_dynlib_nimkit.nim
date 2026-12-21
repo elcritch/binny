@@ -67,6 +67,20 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
   discard run(consumer_args & @[temporary / "consumer.nim"])
   let manifest = readFile(temporary / "consumer-cache/consumer.json")
   doAssert "application/" notin manifest, "the consumer compiled producer source"
+  block relocated_shared_types:
+    let original_shared = temporary / "shared"
+    let relocated_shared = temporary / "relocated-shared"
+    copyDir(original_shared, relocated_shared)
+    let relocated_args = consumer_args.mapIt(
+      if it == "--path:" & original_shared: "--path:" & relocated_shared else: it)
+    let consumer = temporary / "consumer.nim"
+    let failure = execCmdEx(quoteShellCommand(relocated_args & @[consumer]))
+    doAssert failure.exitCode != 0 and
+      "shared subclassable reference has incompatible Nim type identity" in failure.output,
+      failure.output
+    discard run(relocated_args & @[
+      "-d:agentTypeSource=" & expandFilename(original_shared / "agents.nim"), consumer,
+    ])
   block split_bindings:
     var exports = loadNativeExportConfig(temporary / "exports.json")
     exports.bindingModules = @[
