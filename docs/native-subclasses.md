@@ -22,6 +22,13 @@ report the producer's path, so the producer and consumer agree on each
 type's identity. Producer objects returned to the consumer keep their
 original type, and the producer recognizes consumer subclasses as its own.
 
+Nim takes a module's package from the nearest `.nimble` file, so Binny puts a
+marker named after the producer package, such as `myapi.nimble`, beside each
+replacement. The generated modules import the replacements by relative path.
+You can therefore ship the bindings with the library and place them in any
+directory, including inside the consumer's package. The replacements still
+record the producer's source path, which the consumer does not need.
+
 The replacement contains the type, not its fields' implementation:
 
 - Exported fields remain real fields at their producer offsets when the

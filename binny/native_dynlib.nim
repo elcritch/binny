@@ -102,7 +102,8 @@ proc writeNativeBindings*(config: NativeBindingsConfig, outputPath: string): boo
     files.add generateModuleHeaders(api, config.nimcacheDir, config.sourceRoot, outputPath,
       config.exportConfig.bindingModules, config.libraryNameStrdefine,
       sourcePath = config.sourcePath, projections = projections)
-  for (path, content) in files:
+  for (path, generated) in files:
+    let content = generated.relativeStandInImports(outputPath, path)
     if fileExists(path) and readFile(path) == content:
       continue
     if path.parentDir.len > 0:
