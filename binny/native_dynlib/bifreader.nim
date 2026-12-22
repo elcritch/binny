@@ -1874,11 +1874,17 @@ proc collectReferencedType(
   if symbol notin layouts:
     requiredTypes[symbol] = true
     return
+  let layout = layouts[symbol]
+  if layout.kind in ["var", "sink", "owned", "lent"]:
+    collectReferencedType(
+      layout.elementTypeSymbol, layouts, requiredTypes, skipInternal, opaqueTypes
+    )
+    return
   if shouldSkipReferencedType(symbol, layouts):
     return
   requiredTypes[symbol] = true
   collectReferencedLayoutDependencies(
-    layouts[symbol], layouts, requiredTypes, skipInternal, opaqueTypes
+    layout, layouts, requiredTypes, skipInternal, opaqueTypes
   )
 
 proc collectReferencedBranchDependencies(
@@ -2977,9 +2983,6 @@ proc buildNativeApi(
     unwrapSignatureTypes(procInfo, layouts)
   for hook in result.hooks.mitems:
     unwrapSignatureTypes(hook.procInfo, layouts)
-  for layout in layouts.mvalues:
-    if layout.kind == "proc":
-      unwrapSignatureTypes(layout.procInfo, layouts)
 
   var skipInternalTypes: Table[string, bool]
 
@@ -3162,6 +3165,12 @@ proc buildNativeApi(
     if required or (typ.imported and typ.exported and typ.typeId notin layouts):
       publicTypes.add typ
   result.types = publicTypes
+  # Private compiler-generated routines can refer to modifiers whose payloads
+  # were never serialized. Only procedure types emitted in bindings need them.
+  for typ in result.types.mitems:
+    if typ.kind == ntProc and not typ.imported:
+      unwrapSignatureTypes(typ.procInfo, layouts)
+
   proc requiredByRoutines(typ: NativeType): string =
     # Compute provenance only on failure, following the same closure as emission.
     var routines: seq[string]
