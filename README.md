@@ -77,7 +77,7 @@ Binny also includes ELF, DWARF and SFrame tooling; see
 
 ## Requirements
 
-- [Nim 2.4.2](https://github.com/nim-lang/Nim/releases/tag/v2.4.2) with
+- [Nim 2.4.4](https://github.com/nim-lang/Nim/releases/tag/v2.4.4) with
   `--genBif` support and the companion `nifler` and `nifmake` tools. If your
   distribution omits the NIF tools, build `nifler/nifler.nim` and
   `nifmake/nifmake.nim` from its bundled `dist/nimony/src` directory and place
@@ -92,7 +92,7 @@ Binny also includes ELF, DWARF and SFrame tooling; see
 
 ## Quick start
 
-With Nim 2.4.2 available as `nim`:
+With Nim 2.4.4 available as `nim`:
 
 ```sh
 cd examples/nim_native_dynlib
@@ -576,6 +576,6 @@ atlas-run tests                  # every tests/t*.nim, in parallel
 atlas-run tests native_dynlib    # only matching tests
 ```
 
-`nim test` runs tests one at a time. CI uses Nim 2.4.2 to build the
+`nim test` runs tests one at a time. CI uses Nim 2.4.4 to build the
 aggregate module, test binding generation and run the native dynamic-library
 example on Linux, macOS and Windows.

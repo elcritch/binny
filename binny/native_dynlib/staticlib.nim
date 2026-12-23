@@ -6,6 +6,7 @@
 
 import std/[algorithm, cmdline, json, options, os, osproc, sequtils, sets, sha1, streams, strutils, tables, tempfiles, times]
 import nif/[bif, nifcore, nifcoreparse, nifqueries]
+import nif/nifreader
 import cachepaths
 import exportconfig
 import genericexports
@@ -374,14 +375,18 @@ proc incrementalProgramModules(sem, mainSuffix: string): Option[HashSet[string]]
   incrementalPrograms.withValue(buildFile, cached):
     if cached.stamp == stamp:
       return some(cached.modules)
-  const suffix = ".s.bif\""
   var modules: HashSet[string]
-  let content = readFile(buildFile)
-  var position = content.find(suffix)
-  while position >= 0:
-    let start = content.rfind('"', last = position - 1) + 1
-    modules.incl content[start ..< position + suffix.len - 1].extractFilename
-    position = content.find(suffix, position + suffix.len)
+  var reader = nifreader.open(buildFile)
+  defer: reader.close()
+  var token: ExpandedToken
+  while true:
+    reader.next(token)
+    if token.tk == EofToken:
+      break
+    if token.tk == StringLit:
+      let path = reader.decodeStr(token).replace('\\', '/')
+      if path.endsWith(".s.bif"):
+        modules.incl path.split('/')[^1]
   incrementalPrograms[buildFile] = IncrementalProgram(stamp: stamp, modules: modules)
   result = some(modules)
 

@@ -16,15 +16,15 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install Nim 2.4.2
+      - name: Install Nim 2.4.4
         run: |
           cd "$RUNNER_TEMP"
-          archive=nim-2.4.2-linux_x64.tar.xz
+          archive=nim-2.4.4-linux_x64.tar.xz
           curl -fsSLO "https://nim-lang.org/download/$archive"
           curl -fsSLO "https://nim-lang.org/download/$archive.sha256"
           sha256sum --check "$archive.sha256"
           tar -xf "$archive"
-          echo "$RUNNER_TEMP/nim-2.4.2/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/nim-2.4.4/bin" >> "$GITHUB_PATH"
 
       - name: Install native binding test dependencies
         run: atlas install --feature:test
@@ -137,22 +137,22 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install Nim 2.4.2
+      - name: Install Nim 2.4.4
         run: |
           cd "$RUNNER_TEMP"
           if [ "$RUNNER_OS" = Windows ]; then
-            archive=nim-2.4.2_x64.zip
+            archive=nim-2.4.4_x64.zip
           elif [ "$RUNNER_ARCH" = ARM64 ]; then
-            archive=nim-2.4.2-macosx_arm64.tar.xz
+            archive=nim-2.4.4-macosx_arm64.tar.xz
           else
-            archive=nim-2.4.2-macosx_x64.tar.xz
+            archive=nim-2.4.4-macosx_x64.tar.xz
           fi
           curl -fsSLO "https://nim-lang.org/download/$archive"
           curl -fsSLO "https://nim-lang.org/download/$archive.sha256"
           if [ "$RUNNER_OS" = Windows ]; then
             sha256sum --check "$archive.sha256"
             pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$archive' -DestinationPath ."
-            nim_root="$(cygpath -m "$PWD/nim-2.4.2")"
+            nim_root="$(cygpath -m "$PWD/nim-2.4.4")"
             exe=.exe
             export PATH="/c/msys64/mingw64/bin:$PATH"
             cygpath -w "$nim_root/bin" >> "$GITHUB_PATH"
@@ -160,7 +160,7 @@ jobs:
           else
             shasum -a 256 --check "$archive.sha256"
             tar -xf "$archive"
-            nim_root="$PWD/nim-2.4.2"
+            nim_root="$PWD/nim-2.4.4"
             exe=
             echo "$nim_root/bin" >> "$GITHUB_PATH"
           fi
