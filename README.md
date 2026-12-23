@@ -178,7 +178,12 @@ are neither checked nor compiled again. On Linux and FreeBSD, the builder passes
 `-fPIC` to both passes and takes the objects from the archive `nim ic` writes.
 
 `nim ic` derives the names of generated C files from the working directory.
-Start each build of the same build root from the same directory.
+Start each build of the same build root from the same directory. A build
+started from another directory recompiles every C file, and the builder reads
+only the files IC lists for the current program. Returning to the first
+directory afterwards fails to promote the library: IC keeps an object of the
+generated root that uses the other directory's names. Remove the build root to
+recover.
 
 Calling `prepareNativeRoutines` directly with an incremental cache keeps the
 previous behavior: it roots routines in place and rejects opaque types,

@@ -1554,6 +1554,24 @@ proc replaceDefinitionFlags(content: var string, definition: CDefinition): bool 
   content[position ..< position + oldPrefix.len] = newPrefix
   result = true
 
+iterator incrementalCArtifacts(nimcacheDir: string): string =
+  ## The ``.c.nif`` files of the program IC last built. The backend directory
+  ## also keeps files from earlier builds: starting ``nim ic`` from another
+  ## working directory renames every generated C file, for example. IC lists
+  ## the current program's files in ``ic.backend.live.txt``.
+  let
+    backendDir = incrementalBackendDir(nimcacheDir)
+    manifest = backendDir / "ic.backend.live.txt"
+  if fileExists(manifest):
+    for line in readFile(manifest).splitLines():
+      # Resolve each entry in this directory in case the cache was moved.
+      let name = line.strip().extractFilename
+      if name.endsWith(".c.nif") and fileExists(backendDir / name):
+        yield backendDir / name
+  else:
+    for path in walkFiles(backendDir / "*.c.nif"):
+      yield path
+
 proc isSupersededIncrementalMainArtifact(nimcacheDir, path: string): bool =
   let statePath = nimcacheDir / "binny_native_build.json"
   if not fileExists(statePath):
@@ -1583,7 +1601,7 @@ proc resolveIncrementalNativeSymbols(
 
   var matched = initHashSet[string]()
   var definitions = initHashSet[string]()
-  for path in walkFiles(incrementalBackendDir(nimcacheDir) / "*.c.nif"):
+  for path in incrementalCArtifacts(nimcacheDir):
     if isSupersededIncrementalMainArtifact(nimcacheDir, path):
       continue
     for definition in readCDefinitions(path):
@@ -1798,7 +1816,7 @@ proc cFunctionDefinitions(path: string): seq[string] =
 proc cBackendSymbols(nimcacheDir: string): HashSet[string] =
   if cBuildState(nimcacheDir).getOrDefault("backend").getStr == "ic":
     # Incremental builds record every C definition in their `.c.nif` files.
-    for path in walkFiles(incrementalBackendDir(nimcacheDir) / "*.c.nif"):
+    for path in incrementalCArtifacts(nimcacheDir):
       if not isSupersededIncrementalMainArtifact(nimcacheDir, path):
         for definition in readCDefinitions(path):
           result.incl definition.cSymbol
@@ -1896,7 +1914,7 @@ proc resolveCNativeSymbols(
       result[index].cSymbol = candidate
 
 proc hasIncrementalCArtifacts*(nimcacheDir: string): bool =
-  for _ in walkFiles(incrementalBackendDir(nimcacheDir) / "*.c.nif"):
+  for _ in incrementalCArtifacts(nimcacheDir):
     return true
 
 proc resolveNativeSymbols*(
@@ -2481,7 +2499,7 @@ proc rootPublicRoutines*(
   let absoluteMain = normalizedAbsolutePath(mainSource)
   let mainArtifact = "@m" & mainSource.extractFilename & ".c.nif"
   var artifacts: seq[Artifact]
-  for path in walkFiles(incrementalBackendDir(nimcacheDir) / "*.c.nif"):
+  for path in incrementalCArtifacts(nimcacheDir):
     var artifact = Artifact(path: path)
     for definition in readCDefinitions(path):
       if definition.nifSymbol in indexes:
