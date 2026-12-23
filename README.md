@@ -77,7 +77,7 @@ Binny also includes ELF, DWARF and SFrame tooling; see
 
 ## Requirements
 
-- [Nim 2.4.2](https://github.com/nim-lang/Nim/releases/tag/v2.4.2) with
+- [Nim 2.4.4](https://github.com/nim-lang/Nim/releases/tag/v2.4.4) with
   `--genBif` support and the companion `nifler` and `nifmake` tools. If your
   distribution omits the NIF tools, build `nifler/nifler.nim` and
   `nifmake/nifmake.nim` from its bundled `dist/nimony/src` directory and place
@@ -92,7 +92,7 @@ Binny also includes ELF, DWARF and SFrame tooling; see
 
 ## Quick start
 
-With Nim 2.4.2 available as `nim`:
+With Nim 2.4.4 available as `nim`:
 
 ```sh
 cd examples/nim_native_dynlib
@@ -166,9 +166,24 @@ the library and writes matching bindings into a distribution directory. Set
 
 The builder records the producer's import roots from `nim dump`, so the
 configuration can name dependency sources with `$pkg/` paths whether they come
-from Atlas, Nimble, a checkout or `--path`. Binny uses `nim c` by default. The
-incremental backend (`backend = "ic"`) supports plain exports but not opaque or
-subclassable types.
+from Atlas, Nimble, a checkout or `--path`. Binny uses `nim c` by default.
+
+### Incremental builds
+
+With `backend = "ic"`, the builder compiles the producer with `nim ic` and then
+compiles the same generated root module as the C backend. This root supports
+opaque types, iterators, inline and raising routines. Both passes share
+`nim ic`'s semantic cache. Unchanged modules, including the standard library,
+are neither checked nor compiled again. On Linux and FreeBSD, the builder passes
+`-fPIC` to both passes and takes the objects from the archive `nim ic` writes.
+
+`nim ic` derives the names of generated C files from the working directory.
+Start each build of the same build root from the same directory.
+
+Calling `prepareNativeRoutines` directly with an incremental cache keeps the
+previous behavior: it roots routines in place and rejects opaque types,
+subclassable types and iterators. Pass `incrementalCRoot = true` to generate
+the root module instead.
 
 ### Reusing a prepared C root
 
@@ -185,9 +200,15 @@ A changed import list, changed root or failed trial compile triggers the usual
 two-pass build. A change to the compiler arguments or export configuration
 also starts a fresh build.
 
-This option defaults to off and has no effect on `nim ic`. The snapshot contains
-Nim source with absolute paths. Only reuse it in a trusted build directory at
-the same checkout path. Delete the snapshot to force a fresh preparation.
+The option defaults to off. It works the same way with `backend = "ic"`, where
+the snapshot lives in `<buildRoot>/ic/binny_prepared.json`. The root names each
+export by its declaration's line, so an edit that moves an exported declaration
+falls back to the two-pass build. IC reaches that fallback within seconds,
+while `nim c` first rechecks every module. `nim ic` empties a cache that it has
+not initialized yet, so the first build into an empty `producer` directory
+always runs both passes. The snapshot contains Nim source with absolute paths. Only
+reuse it in a trusted build directory at the same checkout path. Delete the
+snapshot to force a fresh preparation.
 
 ## Calling a Nim 2 library from Nimony
 
@@ -555,6 +576,6 @@ atlas-run tests                  # every tests/t*.nim, in parallel
 atlas-run tests native_dynlib    # only matching tests
 ```
 
-`nim test` runs tests one at a time. CI uses Nim 2.4.2 to build the
+`nim test` runs tests one at a time. CI uses Nim 2.4.4 to build the
 aggregate module, test binding generation and run the native dynamic-library
 example on Linux, macOS and Windows.

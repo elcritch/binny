@@ -1,7 +1,9 @@
-version = "0.14.9"
+version = "0.15.0"
 author = "Jaremy Creechley"
 description = "Build native Nim dynamic libraries and strongly typed bindings without C export shims"
 license = "MIT"
+
+requires "nim >= 2.4.4"
 
 feature "reference":
   requires "libbacktrace"

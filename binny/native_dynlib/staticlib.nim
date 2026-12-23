@@ -4,8 +4,9 @@
 ## C artifacts, keeps the selected routines live across whole-program dead-code
 ## elimination, and promotes their Mach-O or ELF symbols after archiving.
 
-import std/[algorithm, cmdline, json, options, os, osproc, sequtils, sets, sha1, streams, strutils, tables, tempfiles]
+import std/[algorithm, cmdline, json, options, os, osproc, sequtils, sets, sha1, streams, strutils, tables, tempfiles, times]
 import nif/[bif, nifcore, nifcoreparse, nifqueries]
+import nif/nifreader
 import cachepaths
 import exportconfig
 import genericexports
@@ -358,6 +359,37 @@ proc incrementalSemanticDir(nimcacheDir, backendDir: string): string =
       return configured
   result = colocated
 
+type IncrementalProgram = object
+  stamp: (Time, BiggestInt)
+  modules: HashSet[string]
+
+var incrementalPrograms {.threadvar.}: Table[string, IncrementalProgram]
+
+proc incrementalProgramModules(sem, mainSuffix: string): Option[HashSet[string]] =
+  ## Names the semantic BIFs of the program IC last built for ``mainSuffix``.
+  ## IC's shared cache keeps modules that this program no longer imports.
+  let buildFile = sem / (mainSuffix & ".frontend.build.nif")
+  if not fileExists(buildFile):
+    return
+  let stamp = (getLastModificationTime(buildFile), getFileSize(buildFile))
+  incrementalPrograms.withValue(buildFile, cached):
+    if cached.stamp == stamp:
+      return some(cached.modules)
+  var modules: HashSet[string]
+  var reader = nifreader.open(buildFile)
+  defer: reader.close()
+  var token: ExpandedToken
+  while true:
+    reader.next(token)
+    if token.tk == EofToken:
+      break
+    if token.tk == StringLit:
+      let path = reader.decodeStr(token).replace('\\', '/')
+      if path.endsWith(".s.bif"):
+        modules.incl path.split('/')[^1]
+  incrementalPrograms[buildFile] = IncrementalProgram(stamp: stamp, modules: modules)
+  result = some(modules)
+
 iterator semanticBifPaths*(nimcacheDir: string): string =
   var backendDir = incrementalBackendDir(nimcacheDir)
   if backendDir != nimcacheDir:
@@ -373,11 +405,16 @@ iterator semanticBifPaths*(nimcacheDir: string): string =
         sem = state.getOrDefault("semanticDir").getStr
     if sem.len == 0:
       sem = incrementalSemanticDir(nimcacheDir, backendDir)
-    let main = sem / "main" / backendDir.extractFilename
+    let
+      mainSuffix = backendDir.extractFilename
+      main = sem / "main" / mainSuffix
+      program = incrementalProgramModules(sem, mainSuffix)
+      modules = program.get(initHashSet[string]())
     for path in walkFiles(main / "*.s.bif"):
       yield path
     for path in walkFiles(sem / "*.s.bif"):
-      if not fileExists(main / path.extractFilename):
+      let name = path.extractFilename
+      if not fileExists(main / name) and (program.isNone or name in modules):
         yield path
   else:
     for path in walkFiles(nimcacheDir / "*.s.bif"):
@@ -1759,6 +1796,13 @@ proc cFunctionDefinitions(path: string): seq[string] =
     elif token == "}": dec depth
 
 proc cBackendSymbols(nimcacheDir: string): HashSet[string] =
+  if cBuildState(nimcacheDir).getOrDefault("backend").getStr == "ic":
+    # Incremental builds record every C definition in their `.c.nif` files.
+    for path in walkFiles(incrementalBackendDir(nimcacheDir) / "*.c.nif"):
+      if not isSupersededIncrementalMainArtifact(nimcacheDir, path):
+        for definition in readCDefinitions(path):
+          result.incl definition.cSymbol
+    return
   for path in activeCSources(nimcacheDir):
     for definition in cFunctionDefinitions(path):
       result.incl definition
@@ -2491,6 +2535,7 @@ proc prepareNativeRoutines*(
     nimcacheDir, sourceRoot, mainSource, cRootSource: string,
     exportConfig = NativeExportConfig(),
     cBuildManifest = "",
+    incrementalCRoot = false,
 ): NativeCodegenBackend =
   ## Prepares public routines for a second compiler pass.
   ##
@@ -2501,7 +2546,34 @@ proc prepareNativeRoutines*(
   ## Iterators receive factories for independent, lazy closure state machines.
   ## ``cBuildManifest`` selects the compiler JSON build description explicitly
   ## when the cache contains more than one; otherwise it must be unambiguous.
-  if cBuildManifest.len == 0 and nimcacheDir.hasIncrementalCArtifacts:
+  ## ``incrementalCRoot`` gives incremental builds the same generated root as
+  ## C builds, which supports opaque types and iterators. Compile that root
+  ## with ``nim ic`` instead of the producer.
+  if cBuildManifest.len == 0 and nimcacheDir.hasIncrementalCArtifacts and
+      incrementalCRoot:
+    let
+      statePath = cBuildStatePath(nimcacheDir)
+      backendDir = incrementalBackendDir(nimcacheDir)
+    # A previous root pass redirects metadata lookups to its producer. Read
+    # this pass's own metadata instead.
+    if fileExists(statePath):
+      removeFile(statePath)
+    let
+      routines = publicRoutineSymbols(nimcacheDir, sourceRoot, exportConfig, mainSource)
+      hooks = nativeHookSymbols(nimcacheDir, sourceRoot)
+      opaqueExports =
+        nativeOpaqueExports(nimcacheDir, sourceRoot, mainSource, exportConfig, includeShared = true)
+      thunks = writeCBackendRoot(cRootSource, mainSource, routines, hooks, opaqueExports)
+    writeFile(statePath, (%*{
+      "backend": "ic",
+      "thunks": thunks,
+      "mainSource": normalizedAbsolutePath(mainSource),
+      "rootSource": normalizedAbsolutePath(cRootSource),
+      "semanticBackendDir": backendDir,
+      "semanticDir": incrementalSemanticDir(nimcacheDir, backendDir),
+    }).pretty)
+    result = ncbIncremental
+  elif cBuildManifest.len == 0 and nimcacheDir.hasIncrementalCArtifacts:
     if exportConfig.opaqueTypes.len > 0 or exportConfig.hasSubclassableTypes:
       fail("opaque and subclassable native exports currently require the normal C backend")
     let

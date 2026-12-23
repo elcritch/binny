@@ -143,6 +143,14 @@ func quoteShellCommand(arguments: openArray[string]): string =
 proc runCommand(arguments: openArray[string]) =
   exec quoteShellCommand(arguments)
 
+proc captureCommand(arguments: openArray[string]): tuple[output: string, exitCode: int] =
+  # gorgeEx runs in the script's directory, but `nim ic` names generated C
+  # files relative to the working directory. Match the directory exec uses.
+  when defined(windows):
+    gorgeEx(quoteShellCommand(arguments))
+  else:
+    gorgeEx("cd " & getCurrentDir().quoteShell & " && " & quoteShellCommand(arguments))
+
 proc runNim(config: NativeDynlibBuildConfig, arguments: openArray[string]) =
   var command = @[config.compiler]
   command.add arguments
@@ -194,7 +202,7 @@ proc captureCompilerSearchPaths(config: NativeDynlibBuildConfig) =
     if dirExists(path) and path notin searchPaths:
       searchPaths.add path
   let manifest = %*{"lib_paths": searchPaths}
-  if config.backend == "c" and config.reusePreparedRoot:
+  if config.reusePreparedRoot:
     let exports =
       if config.exportConfigPath.len > 0: readFile(config.exportConfigPath)
       else: ""
@@ -238,7 +246,7 @@ proc producerCommand(
     "--out:" & config.backendOutput,
   ]
   arguments.add extra_args
-  if config.backend == "c" and hostOS in ["linux", "freebsd"]:
+  if hostOS in ["linux", "freebsd"]:
     arguments.add "--passC:-fPIC"
   arguments.add sourcePath
   result = arguments
@@ -285,8 +293,10 @@ proc prepareCommand(config: NativeDynlibBuildConfig): seq[string] =
   arguments.addExportConfig(config)
   if config.backend == "c":
     arguments.add "--c-build-manifest:" & config.backendOutput & ".json"
-    if config.reusePreparedRoot:
-      arguments.add "--snapshot:" & config.producerCache / preparedRootFilename
+  else:
+    arguments.add "--ic-c-root"
+  if config.reusePreparedRoot:
+    arguments.add "--snapshot:" & config.producerCache / preparedRootFilename
   result = arguments
 
 proc writeExportList(config: NativeDynlibBuildConfig) =
@@ -297,10 +307,6 @@ proc writeExportList(config: NativeDynlibBuildConfig) =
   ]
   arguments.addExportConfig(config)
   runCommand(arguments)
-
-proc makeIncrementalObjectsPic(config: NativeDynlibBuildConfig) =
-  if config.backend == "ic" and hostOS in ["linux", "freebsd"]:
-    runCommand(config.toolArguments("pic") & @[config.producerCache])
 
 proc producerObjects(config: NativeDynlibBuildConfig): seq[string] =
   if config.backend == "c":
@@ -328,6 +334,11 @@ proc archiveObjects(config: NativeDynlibBuildConfig) =
   let archive = config.nativePrivateArchivePath
   if fileExists(archive):
     rmFile(archive)
+  if config.backend == "ic" and fileExists(config.backendOutput):
+    # The incremental static library lists exactly the objects of this
+    # program, including those from `{.compile.}` pragmas.
+    cpFile(config.backendOutput, archive)
+    return
   var command =
     case hostOS
     of "macosx":
@@ -428,15 +439,18 @@ proc tryPreparedRoot(config: NativeDynlibBuildConfig, snapshot: string): bool =
     return false
   let restore = config.toolArguments("restore-root") &
     @[config.producerCache, snapshot, config.cRootSource]
-  if gorgeEx(quoteShellCommand(restore)).exitCode != 0:
+  if captureCommand(restore).exitCode != 0:
     return false
 
   # A removed or renamed routine may make the old root uncompilable. Let
   # the normal producer build report diagnostics if the source itself fails.
   config.clearSemanticFiles()
-  let compile = config.producerCommand(config.cRootSource, ["--noLinking"])
-  let (output, code) = gorgeEx(quoteShellCommand(compile))
-  if code != 0 or gorgeEx(quoteShellCommand(config.prepareCommand())).exitCode != 0:
+  # Binny archives C objects itself. `nim ic` writes the archive Binny copies.
+  let compile = config.producerCommand(
+    config.cRootSource, (if config.backend == "c": @["--noLinking"] else: @[])
+  )
+  let (output, code) = captureCommand(compile)
+  if code != 0 or captureCommand(config.prepareCommand()).exitCode != 0:
     return false
   if readFile(snapshot) != readFile(config.producerCache / preparedRootFilename):
     return false
@@ -461,6 +475,26 @@ proc buildCProducer(config: NativeDynlibBuildConfig, snapshot: string) =
   # Binny archives the objects from the final manifest itself.
   runCommand(config.producerCommand(config.cRootSource, ["-f", "--noLinking"]))
 
+func hasIncrementalCache(config: NativeDynlibBuildConfig): bool =
+  # `nim ic` empties a nimcache that lacks its format stamp, which would remove
+  # a restored root and the recorded compiler paths.
+  fileExists(config.producerCache / "ic.version")
+
+proc buildIncrementalProducer(config: NativeDynlibBuildConfig, snapshot: string) =
+  # Both passes share IC's semantic cache, so unchanged modules are neither
+  # checked nor compiled again.
+  if config.reusePreparedRoot and config.hasIncrementalCache:
+    config.captureCompilerSearchPaths()
+    if config.tryPreparedRoot(snapshot):
+      return
+    echo "Binny preparing the C root from the producer"
+  runCommand(config.producerCommand(config.sourcePath))
+  if not fileExists(config.producerCache / nativeCompilerPathsFilename) or
+      not config.reusePreparedRoot:
+    config.captureCompilerSearchPaths()
+  runCommand(config.prepareCommand())
+  runCommand(config.producerCommand(config.cRootSource))
+
 proc buildNativeDynlib*(config: NativeDynlibBuildConfig) =
   ## Builds, promotes, links, and verifies one BIF-derived native dynlib.
   config.validate()
@@ -470,21 +504,12 @@ proc buildNativeDynlib*(config: NativeDynlibBuildConfig) =
   if config.backend == "c":
     config.buildCProducer(snapshot)
   else:
-    runCommand(config.producerCommand(config.sourcePath))
-    config.captureCompilerSearchPaths()
-    runCommand(config.prepareCommand())
-    if fileExists(config.cRootSource):
-      # The root lives outside the producer project. Regenerate imported C
-      # artifacts with this pass's symbol suffixes.
-      runCommand(config.producerCommand(config.cRootSource, ["-f"]))
-    else:
-      runCommand(config.producerCommand(config.sourcePath))
+    config.buildIncrementalProducer(snapshot)
   config.writeExportList()
-  config.makeIncrementalObjectsPic()
   config.archiveObjects()
   config.promoteAndLink()
   config.verifyExports()
-  if config.backend == "c" and config.reusePreparedRoot:
+  if config.reusePreparedRoot:
     mvFile(config.producerCache / preparedRootFilename, snapshot)
 
 proc generateNativeDynlibBindings*(

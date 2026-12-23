@@ -3,6 +3,28 @@ import binny/native_dynlib
 import binny/native_dynlib/[artifacts, model]
 import binny/native_dynlib/staticlib
 
+block incremental_manifest_decodes_windows_paths:
+  let cache = createTempDir("binny-ic-manifest-", "")
+  defer: removeDir(cache)
+  let
+    config = cache / "configs" / "test"
+    backend = config / "backend" / "c" / "app"
+    sem = config / "sem"
+  createDir(backend)
+  createDir(sem)
+  writeFile(cache / "ic_link_args.txt", backend & "\n")
+  writeFile(sem / "app.frontend.build.nif", """(.nif27)
+(stmts (input "C\3A\5Ccache\5Cactive.s.bif" "/cache/other.s.bif"))
+""")
+  for name in ["active.s.bif", "other.s.bif", "stale.s.bif"]:
+    writeFile(sem / name, "")
+  var selected: seq[string]
+  for path in semanticBifPaths(cache):
+    selected.add path.extractFilename
+  doAssert "active.s.bif" in selected
+  doAssert "other.s.bif" in selected
+  doAssert "stale.s.bif" notin selected
+
 block bif_config_defaults_to_source_directory:
   let config =
     initBifNativeBindingsConfig("src/producer.nim", "build/cache", "libproducer.dylib")
