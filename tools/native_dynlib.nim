@@ -6,7 +6,7 @@ import binny/native_dynlib/staticlib
 proc usage() {.noreturn.} =
   quit """
 usage:
-  native_dynlib prepare NIMCACHE SOURCE_ROOT MAIN_SOURCE C_ROOT [--config:CONFIG] [--c-build-manifest:JSON] [--forbid-exceptions] [--snapshot:FILE]
+  native_dynlib prepare NIMCACHE SOURCE_ROOT MAIN_SOURCE C_ROOT [--config:CONFIG] [--c-build-manifest:JSON] [--forbid-exceptions] [--snapshot:FILE] [--ic-c-root]
   native_dynlib restore-root NIMCACHE SNAPSHOT C_ROOT
   native_dynlib exports NIMCACHE SOURCE_ROOT MAIN_SOURCE LIBRARY EXPORT_LIST [--config:CONFIG] [--forbid-exceptions]
   native_dynlib root NIMCACHE MAIN_SOURCE LIBRARY EXPORT_LIST [--config:CONFIG] [--forbid-exceptions]
@@ -112,28 +112,35 @@ try:
     if not restoreRoot(paramStr(2), paramStr(3), paramStr(4)):
       quit(QuitFailure)
   of "prepare":
-    if paramCount() notin 5..9:
+    if paramCount() notin 5..10:
       usage()
     var exportConfig: NativeExportConfig
     var cBuildManifest, snapshot: string
+    var incrementalCRoot = false
     for index in 6..paramCount():
       let argument = paramStr(index)
       if argument.startsWith("--c-build-manifest:"):
         cBuildManifest = argument["--c-build-manifest:".len ..^ 1]
       elif argument.startsWith("--snapshot:"):
         snapshot = argument["--snapshot:".len ..^ 1]
+      elif argument == "--ic-c-root":
+        incrementalCRoot = true
       else:
         exportConfig.applyConfigArgument(argument)
     let backend = prepareNativeRoutines(
-      paramStr(2), paramStr(3), paramStr(4), paramStr(5), exportConfig, cBuildManifest
+      paramStr(2), paramStr(3), paramStr(4), paramStr(5), exportConfig, cBuildManifest,
+      incrementalCRoot,
     )
+    if snapshot.len > 0 and (backend == ncbC or incrementalCRoot):
+      snapshotRoot(paramStr(2), paramStr(4), paramStr(5), snapshot)
     case backend
     of ncbC:
-      if snapshot.len > 0:
-        snapshotRoot(paramStr(2), paramStr(4), paramStr(5), snapshot)
       echo "generated C-backend roots: ", paramStr(5)
     of ncbIncremental:
-      echo "rooted incremental C NIF definitions"
+      if incrementalCRoot:
+        echo "generated incremental C-backend roots: ", paramStr(5)
+      else:
+        echo "rooted incremental C NIF definitions"
   of "exports":
     if paramCount() notin 6..8:
       usage()

@@ -1,28 +1,8 @@
 ## Exercise repeated builds through the public NimScript driver.
 import std/[assertions, os, osproc, strutils, tempfiles]
 
-proc run(args: openArray[string]): string =
-  let command = quoteShellCommand(args)
-  let execution = execCmdEx(command)
-  doAssert execution.exitCode == 0, command & "\n" & execution.output
-  execution.output
-
-let compiler = getCurrentCompilerExe()
-if "--genBif:on|off" in run([compiler, "--fullhelp"]) and
-    fileExists(compiler.parentDir / ("nifler" & ExeExt)):
-  let
-    repo = currentSourcePath.parentDir.parentDir
-    fixture = createTempDir("binny-prepared-", "")
-    source = fixture / "src/plugin.nim"
-    exports = fixture / "exports.json"
-    bindings = fixture / "plugin_abi.nim"
-    cache = fixture / "build/c"
-    snapshot = cache / "binny_prepared.json"
-    consumer = fixture / ("consumer" & ExeExt)
-  defer: removeDir(fixture)
-  createDir(fixture / "src")
-  writeFile(fixture / "nim.cfg", "--path:" & repo.escape & "\n")
-  writeFile(fixture / "config.nims", """
+const
+  fixtureConfig = """
 import binny/native_dynlib/build
 import std/os
 let base = currentSourcePath.parentDir
@@ -31,6 +11,7 @@ var config = initNativeDynlibBuildConfig(
   buildRoot = base / "build",
   bindingsPath = base / "plugin_abi.nim",
   exportConfigPath = base / "exports.json",
+  backend = "$1",
   reusePreparedRoot = not defined(uncached),
 )
 config.nimArgs = @["--mm:arc", "-d:useMalloc", "--noNimblePath"]
@@ -38,21 +19,44 @@ task plugin, "Build the fixture":
   when defined(extraFlag):
     config.nimArgs.add "-d:extraFlag"
   config.buildNativeDynlibAndBindings()
-""")
-  writeFile(exports, "{}")
-  writeFile(fixture / "src/feature.nim", "proc bonus*(): int = 100\n")
-  let initial = """
+"""
+  initial = """
 import feature
 when isMainModule:
   static: echo "producer discovery"
 proc increment*(value: int): int = value + 1
 """
+
+proc run(args: openArray[string]): string =
+  let command = quoteShellCommand(args)
+  let execution = execCmdEx(command)
+  doAssert execution.exitCode == 0, command & "\n" & execution.output
+  execution.output
+
+proc checkBackend(compiler, backend: string) =
+  let
+    repo = currentSourcePath.parentDir.parentDir
+    fixture = createTempDir("binny-prepared-" & backend & "-", "")
+    source = fixture / "src/plugin.nim"
+    exports = fixture / "exports.json"
+    bindings = fixture / "plugin_abi.nim"
+    cache = fixture / "build" / backend
+    snapshot = cache / "binny_prepared.json"
+    consumer = fixture / ("consumer" & ExeExt)
+  defer: removeDir(fixture)
+  createDir(fixture / "src")
+  writeFile(fixture / "nim.cfg", "--path:" & repo.escape & "\n")
+  writeFile(fixture / "config.nims", fixtureConfig % backend)
+  writeFile(exports, "{}")
+  writeFile(fixture / "src/feature.nim", "proc bonus*(): int = 100\n")
   writeFile(source, initial)
 
   proc build(reused: bool, flags: seq[string] = @[]) =
     let output = run(@[compiler, "plugin"] & flags & @[source])
     doAssert ("Binny reused the prepared C root" in output) == reused, output
-    doAssert ("producer discovery" in output) != reused, output
+    # IC reports compile-time output only for modules that it checks again.
+    if backend == "c":
+      doAssert ("producer discovery" in output) != reused, output
 
   build(false, @["-d:uncached"])
   doAssert not fileExists(snapshot)
@@ -65,10 +69,10 @@ proc increment*(value: int): int = value + 1
     "--nimcache:" & fixture / "consumer-cache", "--out:" & consumer, fixture / "consumer.nim"])
   doAssert run([consumer]).strip == "41"
 
-  # A snapshot alone suffices. No previous compiler artifacts are required.
+  # A C snapshot alone suffices. `nim ic` must first rebuild an empty cache.
   removeDir(cache / "producer")
   removeFile(bindings)
-  build(true)
+  build(backend == "c")
   doAssert readFile(bindings) == original_bindings
   let edited = initial.replace("value + 1", "value + 2")
   writeFile(source, edited)
@@ -103,5 +107,11 @@ proc increment*(value: int): int = value + 1
   build(false, @["-d:extraFlag"])
   doAssert "proc increment*" notin readFile(bindings)
   doAssert "proc twice*" in readFile(bindings)
+
+let compiler = getCurrentCompilerExe()
+if "--genBif:on|off" in run([compiler, "--fullhelp"]) and
+    fileExists(compiler.parentDir / ("nifler" & ExeExt)):
+  for backend in ["c", "ic"]:
+    checkBackend(compiler, backend)
 else:
   echo "Skipping prepared native roots (requires --genBif and nifler)"

@@ -166,9 +166,24 @@ the library and writes matching bindings into a distribution directory. Set
 
 The builder records the producer's import roots from `nim dump`, so the
 configuration can name dependency sources with `$pkg/` paths whether they come
-from Atlas, Nimble, a checkout or `--path`. Binny uses `nim c` by default. The
-incremental backend (`backend = "ic"`) supports plain exports but not opaque or
-subclassable types.
+from Atlas, Nimble, a checkout or `--path`. Binny uses `nim c` by default.
+
+### Incremental builds
+
+With `backend = "ic"`, the builder compiles the producer with `nim ic` and then
+compiles the same generated root module as the C backend. This root supports
+opaque types, iterators, inline and raising routines. Both passes share
+`nim ic`'s semantic cache. Unchanged modules, including the standard library,
+are neither checked nor compiled again. On Linux and FreeBSD, the builder passes
+`-fPIC` to both passes and takes the objects from the archive `nim ic` writes.
+
+`nim ic` derives the names of generated C files from the working directory.
+Start each build of the same build root from the same directory.
+
+Calling `prepareNativeRoutines` directly with an incremental cache keeps the
+previous behavior: it roots routines in place and rejects opaque types,
+subclassable types and iterators. Pass `incrementalCRoot = true` to generate
+the root module instead.
 
 ### Reusing a prepared C root
 
@@ -185,9 +200,15 @@ A changed import list, changed root or failed trial compile triggers the usual
 two-pass build. A change to the compiler arguments or export configuration
 also starts a fresh build.
 
-This option defaults to off and has no effect on `nim ic`. The snapshot contains
-Nim source with absolute paths. Only reuse it in a trusted build directory at
-the same checkout path. Delete the snapshot to force a fresh preparation.
+The option defaults to off. It works the same way with `backend = "ic"`, where
+the snapshot lives in `<buildRoot>/ic/binny_prepared.json`. The root names each
+export by its declaration's line, so an edit that moves an exported declaration
+falls back to the two-pass build. IC reaches that fallback within seconds,
+while `nim c` first rechecks every module. `nim ic` empties a cache that it has
+not initialized yet, so the first build into an empty `producer` directory
+always runs both passes. The snapshot contains Nim source with absolute paths. Only
+reuse it in a trusted build directory at the same checkout path. Delete the
+snapshot to force a fresh preparation.
 
 ## Calling a Nim 2 library from Nimony
 
