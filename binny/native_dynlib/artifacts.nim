@@ -1230,6 +1230,11 @@ proc generateRoutineDeclarations*(
         routine.returnTypeSymbol.len > 0:
       context.eligibleRoutines[routine.nifSymbol] = routine
   let nilOverloads = explicitNilOverloads(allRoutines, names)
+  # Preserve explicit producer comparison operators, including non-boolean
+  # overloads, without suppressing warnings in importing modules.
+  let comparisonWarningGuard = "\nwhen " & system_alias & ".`<=`((2, 4), (" &
+    system_alias & ".NimMajor, " & system_alias & ".NimMinor)):\n"
+  result.add comparisonWarningGuard & "  {.push warning[InvalidCmpOp]: off.}\n"
 
   var defaults = newSeq[seq[string]](api.procs.len)
   for index, routine in api.procs:
@@ -1399,6 +1404,7 @@ proc generateRoutineDeclarations*(
       if routine.discardable:
         result.add ", discardable"
       result.add ".} =\n  " & name & "(" & arguments.join(", ") & ")\n"
+  result.add comparisonWarningGuard & "  {.pop.}\n"
 
 proc generateNativeModule*(
     api: NativeApi, libraryOverride = "", libraryNameStrdefine = false

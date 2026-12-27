@@ -3,6 +3,17 @@ import std/times as clock
 import std/macros
 import inline_instances
 
+type OrderedValue* = distinct int
+
+when (NimMajor, NimMinor) >= (2, 4):
+  {.push warning[InvalidCmpOp]: off.}
+proc `>=`*(a, b: OrderedValue): int =
+  if int(a) < 0:
+    raise newException(ValueError, "negative left operand")
+  int(a) * 10 + int(b)
+when (NimMajor, NimMinor) >= (2, 4):
+  {.pop.}
+
 proc `==`*(a, b: BorrowedIndex): bool {.borrow.}
 proc `$`*(value: BorrowedIndex): string {.borrow.}
 proc `+`*(a, b: BorrowedIndex): BorrowedIndex {.borrow.}

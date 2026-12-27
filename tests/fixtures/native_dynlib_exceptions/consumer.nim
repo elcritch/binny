@@ -13,6 +13,12 @@ block borrowed_operators:
   doAssert RangeIndex(6) == RangeIndex(6)
   doAssert $RangeIndex(6) == "6"
 
+block explicit_comparison_order_and_exceptions:
+  doAssert (OrderedValue(2) >= OrderedValue(3)) == 23
+  doAssert (OrderedValue(3) >= OrderedValue(2)) == 32
+  doAssertRaises ValueError:
+    discard OrderedValue(-1) >= OrderedValue(2)
+
 doAssert doubleValue(21) == 42
 doAssert maybeText(false) == "text ok"
 doAssert externalDouble(6) == 12
