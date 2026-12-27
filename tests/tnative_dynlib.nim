@@ -292,6 +292,89 @@ block generated_module_wraps_raising_exports:
   doAssert "binnyCheckPendingException()" in generated
   doAssert "recompile with --exceptions:goto" in generated
 
+block generated_raising_comparison_avoids_nim_warning:
+  when (NimMajor, NimMinor) >= (2, 4):
+    let
+      directory = createTempDir("binny-comparison-", "")
+      generated = directory / "comparison.nim"
+      consumer = directory / "consumer.nim"
+      compiler = getCurrentCompilerExe().quoteShell
+      api = NativeApi(
+        libraryName: "libsample.so",
+        initSymbol: "NimMain",
+        exceptionBridgeSymbol: "binny_exception_sample",
+        types: @[
+          NativeType(
+            name: "system", nifSymbol: "Handle.0.fixture", typeId: "FixtureHandle",
+            kind: ntRefObject, opaqueRef: true, opaqueHookPrefix: "handle",
+            size: int64(sizeof(pointer)), alignment: int64(alignof(pointer)),
+          )
+        ],
+        procs: @[
+          NativeProc(
+            name: ">=", nifSymbol: "geNil.1.fixture", cSymbol: "compare_nil",
+            returnTypeSymbol: "int", mayRaise: true,
+            params: @[
+              NativeParam(name: "a", typeSymbol: "int"),
+              NativeParam(
+                name: "b", typeSymbol: "Handle.0.fixture",
+                defaultExpr: NativeDefault(kind: ndLiteral, value: "nil"),
+              ),
+            ],
+          ),
+          NativeProc(
+            name: ">=", cSymbol: "compare", returnTypeSymbol: "int", mayRaise: true,
+            params: @[
+              NativeParam(name: "a", typeSymbol: "int"),
+              NativeParam(name: "b", typeSymbol: "int"),
+            ],
+          ),
+          NativeProc(
+            name: ">", cSymbol: "greater", returnTypeSymbol: "int", mayRaise: true,
+            params: @[
+              NativeParam(name: "a", typeSymbol: "int"),
+              NativeParam(name: "b", typeSymbol: "int"),
+            ],
+          ),
+          NativeProc(
+            name: "!=", cSymbol: "different", returnTypeSymbol: "int", mayRaise: true,
+            params: @[
+              NativeParam(name: "a", typeSymbol: "int"),
+              NativeParam(name: "b", typeSymbol: "int"),
+            ],
+          ),
+        ],
+      )
+    defer: removeDir(directory)
+    let closingGuard =
+      "\nwhen systemBinny.`<=`((2, 4), (systemBinny.NimMajor, systemBinny.NimMinor)):\n  {.pop.}\n"
+    let binding = generateNativeModule(api)
+    doAssert closingGuard in binding
+    doAssert "proc `>=`*(a: int; b: typeof(nil)): int {.inline.}" in binding
+    # An operator over version-shaped tuples must not change the closing guard.
+    writeFile(generated, binding.replace(closingGuard,
+      "\nproc `>=`*(a, b: tuple[x: int, y: int]): int = 0\n" &
+      "proc `<=`*(a, b: tuple[x: int, y: int]): int = 0\n" &
+      "proc `or`*(a, b: bool): int = 0\n" & closingGuard))
+    let options = " check --mm:arc --exceptions:goto -d:useMalloc --warningAsError:InvalidCmpOp "
+    let checked = execCmdEx(compiler & options & generated.quoteShell)
+    doAssert checked.exitCode == 0, checked.output
+    writeFile(consumer, """
+import comparison
+type Custom = object
+proc `>=`(a, b: Custom): int = 0
+""")
+    let consumerCheck = execCmdEx(compiler & options & consumer.quoteShell)
+    doAssert consumerCheck.exitCode != 0 and "InvalidCmpOp" in consumerCheck.output,
+      consumerCheck.output
+    writeFile(generated, readFile(generated) & """
+type Unrelated = object
+proc `>=`(a, b: Unrelated): int = 0
+""")
+    let laterCheck = execCmdEx(compiler & options & generated.quoteShell)
+    doAssert laterCheck.exitCode != 0 and "InvalidCmpOp" in laterCheck.output,
+      laterCheck.output
+
 block rendering_errors_identify_requiring_routine:
   for return_type in [false, true]:
     var routine = NativeProc(name: "useHandle", cSymbol: "use_handle",

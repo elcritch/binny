@@ -188,6 +188,7 @@ if help.exitCode == 0 and "--genBif:on|off" in help.output and
       "c",
       "-r",
       "--exceptions:goto",
+      "--warningAsError:InvalidCmpOp",
       "--mm:" & memoryManager,
       "-d:useMalloc",
       "--noNimblePath",
