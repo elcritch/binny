@@ -77,8 +77,9 @@ Binny also includes ELF, DWARF and SFrame tooling; see
 
 ## Requirements
 
-- [Nim 2.4.4](https://github.com/nim-lang/Nim/releases/tag/v2.4.4) with
-  `--genBif` support and the companion `nifler` and `nifmake` tools. If your
+- [Nim 2.4.4](https://github.com/nim-lang/Nim/releases/tag/v2.4.4) or later
+  with `--genBif` support and the companion `nifler` and `nifmake` tools.
+  Binny's modules refuse to compile with an older Nim. If your
   distribution omits the NIF tools, build `nifler/nifler.nim` and
   `nifmake/nifmake.nim` from its bundled `dist/nimony/src` directory and place
   the binaries next to the compiler.

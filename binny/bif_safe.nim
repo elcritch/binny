@@ -4,6 +4,7 @@
 ## resident after it returns. `tryLoad` is the non-raising workspace-scan
 ## boundary.
 
+import ./nimversion
 import ./native_dynlib/nif/bif_safe as bif_safe_impl
 import ./native_dynlib/nif/[nifcore, nifqueries]
 

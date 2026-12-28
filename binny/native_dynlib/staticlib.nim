@@ -4,6 +4,7 @@
 ## C artifacts, keeps the selected routines live across whole-program dead-code
 ## elimination, and promotes their Mach-O or ELF symbols after archiving.
 
+import ../nimversion
 import std/[algorithm, cmdline, json, options, os, osproc, sequtils, sets, sha1, streams, strutils, tables, tempfiles, times]
 import nif/[bif, nifcore, nifcoreparse, nifqueries]
 import nif/nifreader
