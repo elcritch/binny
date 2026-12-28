@@ -189,7 +189,8 @@ Work needed before this can replace the two-pass build:
 
 ## Recommendation
 
-1. **One-pass build for the C backend,** as prototyped. It removes a full
+1. **One-pass build for the C backend,** as prototyped. Implemented in
+   `buildNativeDynlib` on this branch. It removes a full
    type-check pass and the forced C rebuild with stock Nim and existing Binny
    code.
 2. **Trim the fixed overhead** (tool check, `nim dump`, the second NimScript

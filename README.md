@@ -185,30 +185,34 @@ previous behavior: it roots routines in place and rejects opaque types,
 subclassable types and iterators. Pass `incrementalCRoot = true` to generate
 the root module instead.
 
-### Reusing a prepared C root
+### One-pass C builds
 
-For repeated `nim c` builds, set `nativeBuild.reusePreparedRoot = true` before
-calling the builder. The first successful build saves the generated root module
-and its import list in `<buildRoot>/c/binny_prepared.json`. This file can be
-kept even when the `producer` directory is cleared.
+With the default C backend, Binny compiles the producer once. The generated
+root module imports the producer and then calls a macro. By then `--genBif`
+has written the producer's semantic files, so the macro runs Binny's tool to
+choose the exports and splices the resulting root into the same pass. Nim
+recompiles only the C files whose code changed.
+
+### Reusing a prepared incremental root
+
+For repeated `nim ic` builds, set `nativeBuild.reusePreparedRoot = true`
+before calling the builder. The first successful build saves the generated
+root module and its import list in `<buildRoot>/ic/binny_prepared.json`. C
+builds ignore the option.
 
 On a matching build, Binny compiles that root first and checks it against a
 root regenerated from the new compiler metadata. If they agree, Binny skips
-the initial producer pass and lets Nim reuse unchanged C objects. Binny still
-links the library, verifies its exports and generates any requested bindings.
-A changed import list, changed root or failed trial compile triggers the usual
-two-pass build. A change to the compiler arguments or export configuration
-also starts a fresh build.
+the producer pass. Binny still links the library, verifies its exports and
+generates any requested bindings. A changed import list, changed root or
+failed trial compile triggers the usual two-pass build. A change to the
+compiler arguments or export configuration also starts a fresh build.
 
-The option defaults to off. It works the same way with `backend = "ic"`, where
-the snapshot lives in `<buildRoot>/ic/binny_prepared.json`. The root names each
-export by its declaration's line, so an edit that moves an exported declaration
-falls back to the two-pass build. IC reaches that fallback within seconds,
-while `nim c` first rechecks every module. `nim ic` empties a cache that it has
-not initialized yet, so the first build into an empty `producer` directory
-always runs both passes. The snapshot contains Nim source with absolute paths. Only
-reuse it in a trusted build directory at the same checkout path. Delete the
-snapshot to force a fresh preparation.
+The root names each export by its declaration's line, so an edit that moves an
+exported declaration falls back to the two-pass build. `nim ic` empties a
+cache that it has not initialized yet, so the first build into an empty
+`producer` directory always runs both passes. The snapshot contains Nim source
+with absolute paths. Only reuse it in a trusted build directory at the same
+checkout path. Delete the snapshot to force a fresh preparation.
 
 ## Calling a Nim 2 library from Nimony
 
