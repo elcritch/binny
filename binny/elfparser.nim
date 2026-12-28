@@ -1,3 +1,4 @@
+import ./nimversion
 import std/strformat
 import ./utils
 import ./demangler

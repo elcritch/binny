@@ -2,6 +2,7 @@
 ##
 ## The required NIF/BIF reader support is vendored in ``native_dynlib/nif``.
 
+import ./nimversion
 import std/[os, sequtils, syncio]
 import native_dynlib/[artifacts, bifreader, exportconfig, moduleheaders, standins]
 
