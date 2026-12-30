@@ -266,7 +266,10 @@ doAssert baseCounter == 1 and childCounter == 1
     if argument == "--path:" & temporary / "application":
       argument = "--path:" & relocated
   expectFailure(relocatedBase & @["-r", temporary / "consumer.nim"], "incompatible Nim type identity")
-  expectFailure(base & @["-d:mismatchedSubtypeLayout", "-r", temporary / "consumer.nim"], "PayloadSize() ==")
+  expectFailure(
+    base & @["--assertions:off", "-d:mismatchedSubtypeLayout", "-r", temporary / "consumer.nim"],
+    "Base: incompatible payload size",
+  )
   expectFailure(base & @["--mm:orc", temporary / "consumer.nim"], "ORC tracing is not supported")
   # A producer can dispatch to an override defined only by the consumer when
   # both images explicitly enable Nim's experimental vtable dispatch.
