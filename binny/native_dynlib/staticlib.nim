@@ -2555,6 +2555,7 @@ proc prepareNativeRoutines*(
     exportConfig = NativeExportConfig(),
     cBuildManifest = "",
     incrementalCRoot = false,
+    cLibPath = "",
 ): NativeCodegenBackend =
   ## Prepares public routines for a second compiler pass.
   ##
@@ -2568,6 +2569,9 @@ proc prepareNativeRoutines*(
   ## ``incrementalCRoot`` gives incremental builds the same generated root as
   ## C builds, which supports opaque types and iterators. Compile that root
   ## with ``nim ic`` instead of the producer.
+  ## ``cLibPath`` names the directory holding ``nimbase.h`` for a C root that
+  ## is prepared while its own pass runs. ``cBuildManifest`` is then the path
+  ## that pass will write, so it need not exist yet.
   if cBuildManifest.len == 0 and nimcacheDir.hasIncrementalCArtifacts and
       incrementalCRoot:
     let
@@ -2626,9 +2630,15 @@ proc prepareNativeRoutines*(
         removeFile(cRootSource)
     result = ncbIncremental
   else:
-    let manifest = findCBuildManifest(nimcacheDir, cBuildManifest)
+    if cLibPath.len > 0 and cBuildManifest.len == 0:
+      fail("a C library path requires the C build manifest path")
+    let manifest =
+      if cLibPath.len > 0: normalizedAbsolutePath(cBuildManifest)
+      else: findCBuildManifest(nimcacheDir, cBuildManifest)
     let recordedLibPath = cBuildState(nimcacheDir).getOrDefault("libPath").getStr
-    let compilerLibPath = compilerCLibPath(manifest)
+    let compilerLibPath =
+      if cLibPath.len > 0: normalizedAbsolutePath(cLibPath)
+      else: compilerCLibPath(manifest)
     writeFile(cBuildStatePath(nimcacheDir), (%*{
       "manifest": manifest,
       "projectPath": normalizedAbsolutePath(mainSource).parentDir,
