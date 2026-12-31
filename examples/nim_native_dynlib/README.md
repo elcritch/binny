@@ -256,9 +256,11 @@ between runs so Nim can reuse the helper when the compiler, arguments and
 dependencies are unchanged. Both backends still rebuild the producer and
 verify the library's exports.
 
-1. The default C backend runs `nim c --genBif:on --compileOnly` to write
-   semantic `.s.bif` files, C sources and a build manifest without compiling
-   objects. The incremental backend runs `nim ic --genBif:on`.
+1. The default C backend runs one `nim c --genBif:on --noLinking` pass on a
+   generated root module. The root imports the producer, so the producer's
+   semantic `.s.bif` files exist before the root's macro runs steps 2 to 4
+   and splices the result into the same pass. The incremental backend first
+   runs `nim ic --genBif:on` on the producer.
 2. `tools/native_dynlib` reads each application BIF, applies
    `native_dynlib.json`, and selects the remaining exported routines plus custom
    ownership hooks required by public types.
@@ -266,12 +268,11 @@ verify the library's exports.
    C builds use only function definitions in translation units listed by the
    compiler's active JSON link manifest, with source-aware module ownership.
    Declarations and stale artifacts cannot supply export names.
-4. Binny generates a temporary root module for `nim c`. It imports the
-   original producer even for dependency-only exports, and emits out-of-line
-   thunks for selected inline routines and factories for iterators. Nim
-   compiles the objects with `--noLinking` so it skips the intermediate
-   archive. With `nim ic`, Binny updates the backend roots directly or
-   generates a root module for exception handling.
+4. Binny generates the root code. It imports the original producer even for
+   dependency-only exports, and emits out-of-line thunks for selected inline
+   routines and factories for iterators. `--noLinking` skips Nim's
+   intermediate archive. With `nim ic`, Binny writes the root to a file and
+   compiles it in a second pass, or updates the backend roots directly.
 5. Binny collects the objects into `libproducer.private.a`. On Linux and
    FreeBSD, the C backend compiles with `-fPIC` and the incremental backend
    recompiles its generated C as position-independent code.
