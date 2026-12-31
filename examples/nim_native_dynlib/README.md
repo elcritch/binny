@@ -17,7 +17,7 @@ Why this is useful:
 
 ## Try it
 
-Use Nim 2.4.2 with `nifler` and `nifmake` installed alongside the compiler:
+Use Nim 2.4.4 with `nifler` and `nifmake` installed alongside the compiler:
 
 ```sh
 nim e2e

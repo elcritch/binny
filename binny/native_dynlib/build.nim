@@ -8,6 +8,7 @@
 when not defined(nimscript):
   {.error: "binny/native_dynlib/build is intended for config.nims".}
 
+import ../nimversion
 import std/[algorithm, json, os, strutils, tables]
 import cachepaths
 

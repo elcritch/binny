@@ -1,5 +1,6 @@
 ## Generates Nimony bindings for a selected API compiled as a Nim 2 shared library.
 
+import ./nimversion
 import std/[macros, os, sequtils, sets, strutils, tables]
 
 type

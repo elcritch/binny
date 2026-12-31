@@ -3,6 +3,7 @@
 ## `load` borrows its token block from a mapping that remains resident for the
 ## process lifetime. Long-lived tools should import `binny/bif_safe` instead.
 
+import ./nimversion
 import ./native_dynlib/nif/bif as bif_impl
 import ./native_dynlib/nif/[nifcore, nifqueries]
 
